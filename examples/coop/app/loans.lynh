@@ -80,7 +80,7 @@ ask form = do
   when (c + debt > 3 * shares) $ fail' 422 "A loan is at most three times your shares."
   open <- has "SELECT 1 FROM loans WHERE user_id = ? AND status IN ('comakers', 'asked', 'board')" [Db.p user]
   when open $ fail' 422 "You have asked already."
-  chosen <- Db.query "SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?)) AND id <> ? AND role <> 'pending'" [Db.p (tshow form.comakers), Db.p user] :: Server [Named]
+  chosen <- Db.query "SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?)) AND id <> ? AND role <> 'pending'" [Db.p form.comakers, Db.p user] :: Server [Named]
   when (length chosen /= product.comakers) $ fail' 422 (if product.comakers == 1 then "One other member has to answer for it." else tshow product.comakers <> " other members have to answer for it.")
   let t = termsOf product c form.months
       status = if product.comakers == 0 then "asked" else "comakers" :: Text

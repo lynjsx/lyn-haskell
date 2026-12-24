@@ -1,0 +1,46 @@
+module App.Notices where
+
+import App.Accounts (me)
+import App.Markdown (mentions)
+
+-- What happened to one's own threads: an answer, one's name in a post, "this helped", a message
+tell :: Int -> Text -> Maybe Int -> Server ()
+tell user kind thread = do
+  by <- me
+  unless (user == 0 || user == by) $ do
+    _ <- Db.insert "INSERT INTO notices (user_id, by_id, kind, thread_id) VALUES (?, ?, ?, ?)" [Db.p user, Db.p by, Db.p kind, Db.p thread]
+    Live.publish ("user:" <> tshow user) ()
+
+newtype Named = Named { id :: Int }
+
+-- After a post: who opened the thread (0 for a new one), and whose names are in the text; each gets one
+ofPost :: Int -> Int -> Text -> Server ()
+ofPost thread askedBy text = do
+  named <- Db.query "SELECT id FROM users WHERE name IN (SELECT value FROM json_each(?)) AND id <> ?" [Db.p (mentions text), Db.p askedBy]
+  tell askedBy "reply" (Just thread)
+  forM_ named $ \u -> tell (u :: Named).id "mention" (Just thread)
+
+-- @Rpc
+-- @Public
+count :: Server Int
+count = do
+  user <- me
+  Db.value "SELECT COUNT(*) FROM notices WHERE user_id = ? AND NOT seen" [Db.p user]
+
+data Notice = Notice { id :: Int, kind, at :: Text, seen :: Bool, byId :: Int, threadId :: Maybe Int, name :: Text, title :: Maybe Text } deriving (Show, Eq)
+
+-- @Rpc
+-- @Auth
+list :: Server [Notice]
+list = do
+  user <- me
+  Db.query "SELECT n.id, n.kind, n.at, n.seen, n.by_id, n.thread_id, u.name, t.title FROM notices n JOIN users u ON u.id = n.by_id LEFT JOIN threads t ON t.id = n.thread_id WHERE n.user_id = ? ORDER BY n.id DESC LIMIT 50" [Db.p user]
+
+-- @Rpc
+-- @Auth
+readAll :: Server [Notice]
+readAll = do
+  user <- me
+  _ <- Db.exec "UPDATE notices SET seen = 1 WHERE user_id = ?" [Db.p user]
+  Live.publish ("user:" <> tshow user) ()
+  list

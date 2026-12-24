@@ -1,0 +1,92 @@
+import App.Accounts (me)
+import App.Moderation (Report (..), decide, queue)
+import App.Notices (Notice (..), list, readAll)
+import App.People
+
+-- @Page "/notices"
+-- @Auth
+notices :: Component
+notices = do
+  Page.title "News"
+  user <- me
+  news <- liveFrom ("user:" <> tshow user) list
+  let what :: Notice -> Text
+      what n = case n.kind of
+        "reply" -> "answered in "
+        "mention" -> "wrote your name in "
+        "solution" -> "says that your answer helped: "
+        _ -> "sent you a message"
+      address n = if n.kind == "message" then "/messages?with=" <> tshow n.byId else "/t/" <> maybe "" tshow n.threadId
+  return
+    <div class="content-narrow">
+      <div class="page-head"><h1>News</h1><button type="button" class="btn btn-sm" onClick={news =: readAll}>I have read them</button></div>
+      {if null news then <div class="empty">Nothing yet.</div> else mempty}
+      <div class="nc-list">
+        {[ <div key={n.id} class={if n.seen then "nc-item" else "nc-item unread"}><a href={address n}><strong>{n.name}</strong> {what n}{n.title}</a> <span class="muted small">{n.at}</span></div> | n <- news ]}
+      </div>
+    </div>
+
+data Other = Other { id :: Int, name :: Text }
+
+-- @Page "/messages"
+-- @Auth
+messages :: Component
+messages = do
+  Page.title "Messages"
+  user <- me
+  asked <- Http.query "with"
+  other <- Db.one "SELECT id, name FROM users WHERE id = ? AND id <> ?" [Db.p (fromMaybe 0 (readText asked) :: Int), Db.p user] :: Server (Maybe Other)
+  writes <- Auth.isAllowed "forum.write"
+  first <- maybe (pure []) (talk . (.id)) other
+  -- Who writes to somebody new isn't in the list of talks yet
+  known <- liveFrom ("user:" <> tshow user) talks
+  with <- state (maybe 0 (.id) other)
+  name <- state (maybe "" (.name) other)
+  said <- state first
+  text <- state ""
+  let choose :: Talk -> Handler ()
+      choose t = do
+        with =: t.id
+        name =: t.name
+        said =: talk t.id
+      write = do
+        said =: send with text
+        known =: talks
+        text =: ""
+  return
+    <div class="content-wide"><div class="page-head"><h1>Messages</h1><p class="muted">Only the two of you can read them</p></div>
+      <div class="messages">
+        <div class="conv-list">
+          {if null known then <p class="muted">Nobody has written yet.</p> else mempty}
+          {[ <button type="button" key={t.id} class={if t.id == with then "conv-row btn active" else "conv-row btn"} onClick={choose t}><strong>{t.name}</strong> <span class="conv-preview">{t.last}</span></button> | t <- known ]}
+        </div>
+        {if with == 0 then <p class="muted">Choose somebody, or open a profile.</p> else
+          <section class="conversation card"><h2>{name}</h2>
+            {[ <div key={m.id} class={if m.mine then "msg mine" else "msg"}><div class="msg-bubble"><div class="msg-body" style="white-space: pre-wrap">{m.body}</div><span class="muted small">{m.at}</span></div></div> | m <- said ]}
+            {if writes then
+              <form class="send-box" onSubmit={write}><textarea class="input" rows="2" aria-label="Message" value={text} onInput={\e -> text =: targetValue e} required></textarea><button type="submit" class="btn btn-primary">Send</button></form> else mempty}
+          </section>}
+      </div>
+    </div>
+
+-- @Page "/moderation"
+-- @Permission "forum.moderate"
+reports :: Component
+reports = do
+  Page.title "Reports"
+  open <- liveFrom "moderators" queue
+  return
+    <div class="content-narrow"><div class="page-head"><h1>Reports</h1></div>
+      {if null open then <div class="empty">Nothing to look at.</div> else mempty}
+      <div class="report-queue">
+        {[ <section key={r.id} class="report card">
+             <div class="report-head"><a class="report-title" href={"/t/" <> tshow r.threadId <> "#p" <> tshow r.postId}>{r.title}</a> <span class="muted small">{r.at}</span></div>
+             <p><strong>{r.by}</strong>: {r.reason}</p>
+             <blockquote class="report-excerpt"><a href={"/u/" <> tshow r.writerId}>{r.writer}</a>: {r.body}</blockquote>
+             <div class="report-actions">
+               <button type="button" class="btn btn-sm btn-danger" onClick={open =: decide r.id True}>Hide the post</button>
+               <button type="button" class="btn btn-sm" onClick={open =: decide r.id False}>It may stay</button>
+             </div>
+           </section> | r <- open ]}
+      </div>
+    </div>

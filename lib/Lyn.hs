@@ -1,7 +1,7 @@
 -- | What every .lynh file has without an import, besides Haskell's Prelude.
 module Lyn
   ( module Lyn.Server, module Lyn.Browser
-  , Wire (..), Text, Generic, Int64, Map, Set, liftIO
+  , Wire (toWire, fromWire), Text, Generic, Int64, Map, Set, liftIO
   , when, unless, forM, forM_, filterM, void, isJust, isNothing, fromMaybe, mapMaybe, catMaybes, listToMaybe, maybeToList
   , ToHtml (..), ToAttr (..), AttrValue (..), unsafeHtml, showNumber, tshow, readText, thousands, formatMoney, classes, urlEncode
   ) where

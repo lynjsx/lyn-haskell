@@ -1,0 +1,87 @@
+import App.Forum
+
+data Topic = Topic { id :: Int, slug, name :: Text }
+
+-- @Page "/"
+index :: Component
+index = do
+  Page.title "Forum"
+  category <- Http.query "category"
+  words <- Http.query "q"
+  tag <- Http.query "tag"
+  order <- Http.query "order"
+  page <- pageOf <$> Http.query "page"
+  found <- threads Asked { category, words, tag, order, page }
+  topics <- Db.query "SELECT id, slug, name FROM categories ORDER BY id" [] :: Server [Topic]
+  let address :: Int -> Text
+      address n = "/?category=" <> urlEncode category <> "&q=" <> urlEncode words <> "&tag=" <> urlEncode tag <> "&order=" <> urlEncode order <> "&page=" <> tshow n
+      tab :: Bool -> Text -> Text -> Html
+      tab on to name = <a class={if on then "tab on" else "tab"} href={to}>{name}</a>
+      heading | not (T.null tag) = "Threads about " <> tag
+              | T.null words = "Threads"
+              | otherwise = "Threads with \"" <> words <> "\""
+  return
+    <div>
+      <div class="page-head"><h1>{heading}</h1><Fresh /></div>
+      <nav class="tabs">{tab (T.null category) "/" "All"}{[ tab (t.slug == category) ("/?category=" <> t.slug) t.name | t <- topics ]}</nav>
+      <nav class="filters">
+        {tab (T.null order) "/" "Newest talk"}
+        {tab (order == "votes") "/?order=votes" "Most votes"}
+        {tab (order == "open") "/?order=open" "Without an answer that helped"}
+      </nav>
+      {if null found then <div class="empty">Nothing here.</div> else mempty}
+      <ul class="thread-list">
+        {[ <li class="thread-row">
+             <div class="thread-votes">{t.votes}<span class="thread-votes-label">votes</span></div>
+             <div class={if isJust t.solutionId then "thread-replies solved" else "thread-replies"}>{t.replies}<span class="thread-votes-label">replies</span></div>
+             <div>
+               <div class="thread-title-line">
+                 <a class="thread-title" href={"/t/" <> tshow t.id}>{t.title}</a>
+                 {[ <span class="flair">{word}</span> | (word, True) <- [("on top" :: Text, t.pinned), ("closed", t.locked), ("poll", t.poll)] ]}
+               </div>
+               <div class="thread-meta"><Category slug={t.slug} name={t.category} color={t.color} /><span class="thread-by">{t.writer}</span>{[ <a class="tag" href={"/?tag=" <> g}>{g}</a> | g <- T.words (fromMaybe "" t.tags) ]}</div>
+             </div>
+             <div class="thread-side">{t.last}</div>
+           </li> | t <- take perPage found ]}
+      </ul>
+      <nav class="pagination">
+        {if page > 1 then <a class="page-link" href={address (page - 1)}>Before</a> else mempty}
+        {if length found > perPage then <a class="page-link" href={address (page + 1)}>Next</a> else mempty}
+      </nav>
+    </div>
+
+-- Hears of new posts while one reads
+fresh :: Component
+fresh = do
+  now <- count
+  seen <- state now
+  there <- liveFrom "forum" count
+  return <span class="fresh">{if there > seen then <a href="/">There are new posts</a> else mempty}</span>
+
+-- @Page "/new"
+-- @Permission "forum.write"
+new :: Component
+new = do
+  Page.title "New thread"
+  topics <- Db.query "SELECT id, slug, name FROM categories ORDER BY id" [] :: Server [Topic]
+  alike <- state ([] :: [Similar])
+  let send e = do
+        i <- open (fromMaybe 0 (readText (formValue "category" e))) (formValue "title" e) (formValue "body" e)
+               More { tags = Just (formValue "tags" e), question = Just (formValue "question" e), options = Just (formValue "options" e) }
+        navigate ("/t/" <> tshow i)
+  return
+    <div class="content-narrow"><div class="page-head"><h1>New thread</h1></div>
+      <form class="stack card" onSubmit={\e -> send e}>
+        <label class="field"><span>Where</span><select class="input" name="category">{[ <option value={c.id}>{c.name}</option> | c <- topics ]}</select></label>
+        <label class="field"><span>Title</span><input class="input" name="title" maxlength="200" onChange={\e -> alike =: similar (targetValue e)} required /></label>
+        {if null alike then mempty else
+          <div class="similar"><div class="similar-head">Perhaps it is here already</div>{[ <p key={t.id}><a href={"/t/" <> tshow t.id}>{t.title}</a></p> | t <- alike ]}</div>}
+        <label class="field"><span>What is it about?</span><textarea class="input" name="body" rows="8" required></textarea></label>
+        <label class="field"><span>Tags, three at most, with commas between</span><input class="input" name="tags" /></label>
+        <details><summary>With a poll</summary>
+          <label class="field"><span>Question</span><input class="input" name="question" maxlength="200" /></label>
+          <label class="field"><span>Answers, one on each line</span><textarea class="input" name="options" rows="4"></textarea></label>
+        </details>
+        <button type="submit" class="btn btn-primary">Open it</button>
+      </form>
+    </div>

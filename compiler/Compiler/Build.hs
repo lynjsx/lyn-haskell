@@ -96,7 +96,7 @@ build h mode app job run
         Just e -> pure (Built [Err "" 1 1 "CC" e] Nothing JNull)
         Nothing -> do
           (ok, ms) <- run job { targets = [job.srcDir </> "Main.hs"] ++ map fst sources, jobInfo = Just info }
-          let errs = [ Err (relTo job.srcDir m.msgFile) m.msgLine m.msgCol "HASKELL" (elsewhere app (relTo job.srcDir m.msgFile) m.msgText) | m <- plainMessages (filter (.msgError) ms) ]
+          let errs = withoutEchoes [ Err (relTo job.srcDir m.msgFile) m.msgLine m.msgCol "HASKELL" (elsewhere app (relTo job.srcDir m.msgFile) m.msgText) | m <- plainMessages (filter (.msgError) ms) ]
           if not ok || not (null errs) then pure (Built (map coded errs) Nothing JNull) else do
             parts <- forM app.modules (\m -> (,) m <$> readParts job.jsDir m.name)
             names <- runtimeNames h.dir
@@ -110,6 +110,10 @@ build h mode app job run
               T.writeFile (out </> "app.json.new") (T.decodeUtf8 (encode man))
               pure (Built [] (Just job.output) man)
   where relTo d f = fromMaybe f (stripPrefix (d ++ "/") f)
+
+-- | A field that isn't there leaves a type open in the same line; to say both helps nobody
+withoutEchoes :: [Err] -> [Err]
+withoutEchoes es = [ e | e <- es, not ("Ambiguous type variable" `isPrefixOf` e.message && or [ f.file == e.file && f.line == e.line && " has no field " `isInfixOf` f.message | f <- es ]) ]
 
 -- | A name of another file that isn't imported: which import is missing
 elsewhere :: App -> FilePath -> String -> String

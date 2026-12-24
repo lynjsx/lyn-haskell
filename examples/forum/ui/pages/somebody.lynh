@@ -1,0 +1,100 @@
+import App.Accounts (me)
+import App.Moderation (suspend)
+import App.People
+
+-- @Page "/u/{who}"
+profile :: Text -> Component
+profile who = do
+  u <- profileOf who
+  Page.title u.name
+  user <- me
+  writes <- Auth.isAllowed "forum.write"
+  moderates <- Auth.isAllowed "forum.moderate"
+  said <- lastPosts u.id
+  let number :: Int -> Text -> Html
+      number n name = <div class="stat"><div class="stat-value">{n}</div><div class="stat-label">{name}</div></div>
+  return
+    <div class="content-narrow">
+      <header class="profile-head card">
+        <div class="profile-id"><h1>{u.name}</h1>
+          {if u.role == "moderator" then <span class="role role-mod">moderator</span> else mempty}
+          {if u.role == "suspended" then <span class="suspended-tag">may only read until {u.suspendedUntil}</span> else mempty}
+        </div>
+        <p class="profile-bio">{u.bio}</p><p class="muted small">Here since {u.joined}</p>
+        <div class="profile-actions">
+          {if u.id == user then <a class="btn btn-sm" href="/settings">Settings</a>
+           else if writes then <a class="btn btn-sm" href={"/messages?with=" <> tshow u.id}>Write to {u.name}</a> else mempty}
+          {if moderates && u.role /= "moderator" then <SuspendPanel id={u.id} already={u.role == "suspended"} /> else mempty}
+        </div>
+      </header>
+      <div class="stat-row">{number u.score "points"}{number u.posts "posts"}{number u.solved "helped"}</div>
+      <div class="badge-grid">{[ <div class="badge-card"><strong>{name}</strong><div class="muted small">{why}</div></div> | (name, why) <- badges u ]}</div>
+      <h2>The last posts</h2>
+      <div class="post-list">
+        {[ <div class="post-list-item"><a class="post-list-title" href={"/t/" <> tshow p.threadId <> "#p" <> tshow p.id}>{p.title}</a> <span class="muted small">{p.at}</span><p>{p.body}</p></div> | p <- said ]}
+      </div>
+    </div>
+
+suspendPanel :: Int -> Bool -> Component
+suspendPanel id already = do
+  on <- state already
+  days <- state (7 :: Int)
+  return
+    <span class="suspend-panel">
+      {if on then <button type="button" class="btn btn-sm" onClick={do { suspend id 0; on =: False }}>May write again</button> else
+        <>
+          <input class="input input-sm" type="number" min="1" max="365" aria-label="Days" value={days} onInput={\e -> days =: fromMaybe 0 (readText (targetValue e))} />
+          <button type="button" class="btn btn-sm btn-danger" onClick={do { suspend id days; on =: True }}>May only read</button>
+        </>}
+    </span>
+
+-- @Page "/people"
+everybody :: Component
+everybody = do
+  Page.title "People"
+  people <- best
+  return
+    <div class="content-narrow"><div class="page-head"><h1>People</h1><p class="muted">A vote is worth 10 points, an answer that helped 25</p></div>
+      <table class="table board">
+        <thead><tr><th></th><th>Name</th><th class="num">Points</th><th class="num">Posts</th></tr></thead>
+        <tbody>{[ <tr><td>{i}</td><td><a href={"/u/" <> tshow u.id}>{u.name}</a></td><td class="num">{u.score}</td><td class="num">{u.posts}</td></tr> | (i, u) <- zip [1 :: Int ..] people ]}</tbody>
+      </table>
+    </div>
+
+data Kept = Kept { id :: Int, title :: Text }
+
+-- @Page "/settings"
+-- @Auth
+settings :: Component
+settings = do
+  Page.title "Settings"
+  user <- me
+  about <- Db.value "SELECT bio FROM users WHERE id = ?" [Db.p user]
+  kept <- Db.query "SELECT t.id, t.title FROM bookmarks b JOIN threads t ON t.id = b.thread_id WHERE b.user_id = ? ORDER BY t.id DESC" [Db.p user] :: Server [Kept]
+  bio <- state (about :: Text)
+  old <- state ""
+  fresh <- state ""
+  said <- state ""
+  let change = do
+        password old fresh
+        old =: ""
+        fresh =: ""
+        said =: "The password is changed. Everywhere else you are signed out."
+  return
+    <div class="content-narrow"><div class="page-head"><h1>Settings</h1></div>
+      {if T.null said then mempty else <p class="notice" role="status">{said}</p>}
+      <form id="bio" class="stack card" onSubmit={do { save bio; said =: "Saved." }}>
+        <label class="field"><span>About you, for everybody</span><textarea class="input" rows="3" maxlength="500" value={bio} onInput={\e -> bio =: targetValue e}></textarea></label>
+        <button type="submit" class="btn btn-primary">Save</button>
+      </form>
+      <form id="password" class="stack card" onSubmit={change}>
+        <label class="field"><span>Old password</span><input class="input" type="password" autocomplete="current-password" value={old} onInput={\e -> old =: targetValue e} required /></label>
+        <label class="field"><span>New password</span><input class="input" type="password" autocomplete="new-password" minlength="10" value={fresh} onInput={\e -> fresh =: targetValue e} required /></label>
+        <button type="submit" class="btn">Change it</button>
+      </form>
+      <section class="card"><h2>Threads you keep</h2>
+        {if null kept then <p class="muted">None yet.</p> else mempty}
+        {[ <p class="kept"><a href={"/t/" <> tshow t.id}>{t.title}</a></p> | t <- kept ]}
+      </section>
+      <p><a href="/my-data.json" data-reload>Everything the forum knows about you</a></p>
+    </div>

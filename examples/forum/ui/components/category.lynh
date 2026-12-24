@@ -1,0 +1,2 @@
+category :: Text -> Text -> Text -> Component
+category slug name color = return <a class="cat-chip" href={"/?category=" <> slug} style={"--c: " <> color}><span class="cat-dot"></span>{name}</a>

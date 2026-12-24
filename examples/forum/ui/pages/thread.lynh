@@ -1,0 +1,131 @@
+import App.Accounts (me)
+import App.Forum
+import App.Markdown (Block (..), Part (..))
+import App.Moderation (Revision (..), report, revisions)
+
+newtype Tag = Tag { tag :: Text }
+
+-- @Page "/t/{id}"
+threadPage :: Int -> Component
+threadPage id = do
+  t <- headOf id
+  Page.title t.title
+  user <- me
+  writes <- Auth.isAllowed "forum.write"
+  moderates <- Auth.isAllowed "forum.moderate"
+  tags <- Db.query "SELECT tag FROM tags WHERE thread_id = ? ORDER BY tag" [Db.p id] :: Server [Tag]
+  first <- threadOf id
+  thread <- state first
+  answer <- state ""
+  editing <- state (0 :: Int)
+  text <- state ""
+  looks <- state (Nothing :: Maybe [Block])
+  history <- state (Nothing :: Maybe [Revision])
+  said <- state ""
+  let asks = user /= 0 && t.userId == user
+      flair :: Text -> Html
+      flair word = <span class="flair">{word}</span>
+      quote p = answer %= (<> "> @" <> p.name <> ": " <> T.takeWhile (/= '\n') p.body <> "\n\n")
+      complain i = do
+        why <- prompt "What is wrong with this post?" ""
+        forM_ why $ \w -> do
+          report i w
+          said =: "Thank you. A moderator will look at it."
+      send = do
+        thread =: reply id answer
+        answer =: ""
+        looks =: Nothing
+      try = do
+        found <- preview answer
+        looks =: Just found
+      before i = do
+        found <- revisions i
+        history =: Just found
+  return
+    <article>
+      <header class="thread-header">
+        <h1 class="thread-h1">{t.title}</h1>
+        <div class="thread-header-meta">
+          <Category slug={t.slug} name={t.category} color={t.color} />
+          {if thread.locked then flair "closed" else mempty}
+          {if thread.pinned then flair "on top" else mempty}
+          {[ <a class="tag" href={"/?tag=" <> g.tag}>{g.tag}</a> | g <- tags ]}
+          {if user /= 0 then <button type="button" class="btn btn-sm keep" onClick={thread =: keep id}>{if thread.kept then "Forget it" else "Keep it"}</button> else mempty}
+          {if moderates then <button type="button" class="btn btn-sm" onClick={thread =: pin id (not thread.pinned)}>{if thread.pinned then "Not on top" else "On top"}</button> else mempty}
+          {if moderates then <button type="button" class="btn btn-sm lock" onClick={thread =: lock id (not thread.locked)}>{if thread.locked then "Open again" else "Close"}</button> else mempty}
+        </div>
+      </header>
+      {if T.null said then mempty else <p class="notice" role="status">{said}</p>}
+      {case thread.poll of
+        Nothing -> mempty
+        Just poll ->
+          <section class="poll card"><h2 class="poll-q">{poll.question}</h2>
+            <div class="poll-options">
+              {[ <div key={o.id} class="poll-option">
+                   <button type="button" class="btn btn-sm" disabled={not writes || thread.locked} onClick={thread =: choose id o.id}>{o.text}</button>
+                   {" "}<progress max={max 1 poll.allVotes} value={o.votes}></progress>{" "}
+                   <span class="poll-pct">{o.votes}{if Just o.id == poll.mine then ", yours too" else ""}</span>
+                 </div> | o <- poll.options ]}
+            </div>
+            <p class="muted small">{poll.allVotes} votes. You may change yours until the thread is closed.</p>
+          </section>}
+      <div class="posts">
+        {[ <section key={p.id} id={"p" <> tshow p.id} class={if p.hidden then "post is-hidden" else if Just p.id == thread.solutionId then "post is-solution" else "post"}>
+             <div class="post-author"><a class="post-author-name" href={"/u/" <> tshow p.userId}>{p.name}</a>{if p.role == "moderator" then <span class="role role-mod">moderator</span> else mempty}</div>
+             <div class="post-main">
+               <div class="post-head"><span>{p.at}{if p.edited then ", edited" else ""}</span></div>
+               {if Just p.id == thread.solutionId then <div class="solution-banner">This helped</div> else mempty}
+               {if editing == p.id then
+                 <form class="stack" onSubmit={do { thread =: edit p.id text; editing =: 0 }}>
+                   <textarea class="input" rows="6" value={text} onInput={\e -> text =: targetValue e}></textarea>
+                   <button type="submit" class="btn btn-primary btn-sm">Save</button>
+                 </form>
+               else if p.hidden && not moderates then <p class="muted">A moderator has hidden this post.</p>
+               else <div class="post-body md">{markdown p.blocks}</div>}
+               <div class="post-actions">
+                 <button type="button" class="btn btn-sm vote-post" disabled={not writes || p.userId == user} onClick={thread =: vote p.id}>{if p.voted then "Voted" else "Vote"} ({p.votes})</button>
+                 {if writes && p.userId == user && not thread.locked then <button type="button" class="btn btn-sm edit-post" onClick={do { editing =: p.id; text =: p.body }}>Edit</button> else mempty}
+                 {if asks || moderates then <button type="button" class="btn btn-sm solve-post" onClick={thread =: solve p.id}>{if Just p.id == thread.solutionId then "It didn't help" else "This helped"}</button> else mempty}
+                 {if writes && not thread.locked && not p.hidden then <button type="button" class="btn btn-sm quote-post" onClick={quote p}>Quote</button> else mempty}
+                 {if writes && p.userId /= user then <button type="button" class="btn btn-sm report-post" onClick={complain p.id}>Report</button> else mempty}
+                 {if moderates && p.edited then <button type="button" class="btn btn-sm old-post" onClick={before p.id}>Before</button> else mempty}
+                 {if moderates then <button type="button" class="btn btn-sm hide-post" onClick={thread =: hide p.id (not p.hidden)}>{if p.hidden then "Show" else "Hide"}</button> else mempty}
+               </div>
+             </div>
+           </section> | p <- thread.posts ]}
+      </div>
+      {if thread.locked then <p class="notice">This thread is closed.</p>
+       else if not writes then <p class="notice"><a href="/login">Sign in</a> to answer.</p>
+       else
+         <form id="reply" class="composer stack card" onSubmit={send}>
+           <label class="field"><span>Your answer</span><textarea class="input" rows="5" value={answer} onInput={\e -> answer =: targetValue e} required></textarea></label>
+           <p class="muted small">**bold**, *slanted*, `code`, - a list, {"> a quote"}, [words](https://address), @Name</p>
+           {case looks of { Nothing -> mempty; Just bs -> <div class="editor-preview md">{markdown bs}</div> }}
+           <div class="row"><button type="submit" class="btn btn-primary">Answer</button> <button type="button" class="btn" onClick={try}>How it looks</button></div>
+         </form>}
+      {case history of
+        Nothing -> mempty
+        Just hs ->
+          <section class="card revisions"><h2>What stood there before</h2>
+            {[ <div key={h.id} class="revision"><p class="revision-meta">{h.at}</p><pre>{h.body}</pre></div> | h <- hs ]}
+            <button type="button" class="btn btn-sm" onClick={history =: Nothing}>Close</button>
+          </section>}
+    </article>
+
+-- Markdown comes as blocks of rows of parts (app/markdown.lynh): here they become tags, and a text stays a text.
+-- The roles say to who can't see it that this is a list, a heading, a quote
+markdown :: [Block] -> [Html]
+markdown blocks =
+  [ <div class={"md-" <> b.kind} role={roleOf b.kind}>
+      {[ <div class="md-line" role={if b.kind `elem` ["ul", "ol"] then Just "listitem" else Nothing :: Maybe Text}>{map part row}</div> | row <- b.rows ]}
+    </div> | b <- blocks ]
+  where
+    roleOf kind = lookup kind [("ul", "list"), ("ol", "list"), ("h", "heading"), ("quote", "blockquote")] :: Maybe Text
+
+part :: Part -> Html
+part x
+  | x.code = <code>{x.text}</code>
+  | Just to <- x.href = <a href={to} rel="nofollow ugc noopener">{x.text}</a>
+  | x.bold = <strong>{x.text}</strong>
+  | x.italic = <em>{x.text}</em>
+  | otherwise = <span>{x.text}</span>

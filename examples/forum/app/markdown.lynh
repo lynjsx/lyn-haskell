@@ -1,0 +1,93 @@
+module App.Markdown where
+
+-- Markdown as values, not as HTML: the page makes the tags, so nothing that somebody writes can become one.
+
+import Data.List (nub)
+
+data Part = Part { text :: Text, bold, italic, code :: Bool, href :: Maybe Text } deriving (Show, Eq)
+
+-- kind is p, h, code, quote, ul or ol; each row is a list of parts
+data Block = Block { kind :: Text, rows :: [[Part]] } deriving (Show, Eq)
+
+blocks :: Text -> [Block]
+blocks = go False "" [] . T.splitOn "\n"
+  where
+    go code kind got [] = close code kind got
+    go code kind got (l : ls)
+      | "```" `T.isPrefixOf` T.strip l = close code kind got ++ go (not code) "" [] ls
+      | code = go True "" (l : got) ls
+      | k /= kind || k == "h" = close False kind got ++ go False k [ t | not (T.null k) ] ls
+      | otherwise = go False k (if T.null k then [] else t : got) ls
+      where (k, t) = kindOf l
+    close code kind got
+      | code = [Block "code" [ [Part { text = l, bold = False, italic = False, code = False, href = Nothing }] | l <- reverse got ]]
+      | T.null kind = []
+      | otherwise = [Block kind (map parts (reverse got))]
+
+-- "1. x", "- x": what it is, and what stands behind the mark
+kindOf :: Text -> (Text, Text)
+kindOf line = case mapMaybe behind [("- ", "ul"), ("* ", "ul"), ("> ", "quote"), ("### ", "h"), ("## ", "h"), ("# ", "h")] of
+  found : _ -> found
+  [] | not (T.null digits), Just t <- T.stripPrefix ". " rest -> ("ol", T.strip t)
+     | T.null (T.strip line) -> ("", "")
+     | otherwise -> ("p", line)
+  where
+    behind (mark, kind) = (\t -> (kind, T.strip t)) <$> T.stripPrefix mark line
+    (digits, rest) = T.span (`elem` ['0' .. '9']) line
+
+parts :: Text -> [Part]
+parts line = concat
+  [ if isCode then [Part { text = c, bold = False, italic = False, code = True, href = Nothing }] else
+      concat [ links bold italic t | (bold, b) <- between "**" c, (italic, t) <- between "*" b ]
+  | (isCode, c) <- between "`" line ]
+
+-- What stands between two marks: "a *b* c" with "*" gives a, b, c, and b is meant. A mark without its partner, or with a space behind it, stays: 2 * 3 * 4
+between :: Text -> Text -> [(Bool, Text)]
+between mark text = filter (not . T.null . snd) (joined (zipWith meant (cycle [False, True]) whole))
+  where
+    pieces = T.splitOn mark text
+    (before, end) = splitAt (length pieces - 2) pieces
+    whole = if odd (length pieces) then pieces else before ++ [T.intercalate mark end]
+    meant False t = (False, t)
+    meant True t | T.null t || " " `T.isPrefixOf` t || " " `T.isSuffixOf` t = (False, mark <> t <> mark)
+                 | otherwise = (True, t)
+    joined ((False, a) : (False, b) : more) = joined ((False, a <> b) : more)
+    joined (x : more) = x : joined more
+    joined [] = []
+
+-- [words](address)
+links :: Bool -> Bool -> Text -> [Part]
+links bold italic text = case T.splitOn "[" text of
+  [] -> []
+  first : others -> plain bold italic first ++ concatMap one others
+  where
+    one t = case T.splitOn "](" t of
+      [words', rest] | (href, more) <- T.breakOn ")" rest, not (T.null more), safe href, not (T.null words') ->
+        Part { text = words', bold, italic, code = False, href = Just href } : plain bold italic (T.drop 1 more)
+      _ -> plain bold italic ("[" <> t)
+
+-- Words that are an address or @somebody are links by themselves
+plain :: Bool -> Bool -> Text -> [Part]
+plain bold italic = filter (not . T.null . (.text)) . go "" . zip ("" : repeat " ") . T.splitOn " "
+  where
+    part href text = Part { text, bold, italic, code = False, href }
+    go said [] = [part Nothing said]
+    go said ((gap, word) : more)
+      | isWeb word && safe word = part Nothing (said <> gap) : part (Just word) word : go "" more
+      | not (T.null name) = part Nothing (said <> gap) : part (Just ("/u/" <> name)) ("@" <> name) : go (T.drop (T.length name + 1) word) more
+      | otherwise = go (said <> gap <> word) more
+      where name = maybe "" (T.takeWhile isName) (T.stripPrefix "@" word)
+
+isWeb :: Text -> Bool
+isWeb a = "https://" `T.isPrefixOf` a || "http://" `T.isPrefixOf` a
+
+-- Only addresses of the web, and pages of this site
+safe :: Text -> Bool
+safe a = (isWeb a || ("/" `T.isPrefixOf` a && not ("//" `T.isPrefixOf` a))) && not (T.any (`elem` [' ', '\\']) a)
+
+isName :: Char -> Bool
+isName c = c `elem` ['a' .. 'z'] || c `elem` ['A' .. 'Z'] || c `elem` ['0' .. '9'] || c == '_' || c == '-'
+
+-- The names behind an @ in a text, each once
+mentions :: Text -> [Text]
+mentions = take 10 . nub . filter (not . T.null) . map (T.takeWhile isName) . drop 1 . T.splitOn "@"

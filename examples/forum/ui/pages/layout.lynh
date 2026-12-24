@@ -1,0 +1,48 @@
+import App.Accounts
+import qualified App.Notices as Notices
+
+newtype Until = Until { suspendedUntil :: Maybe Text }
+
+layout :: Html -> Component
+layout children = do
+  Page.stylesheet "/style.css"
+  who <- Auth.user
+  words' <- Http.query "q"
+  actions <- maybe (pure <a class="btn" href="/login">Sign in</a>) userActions who
+  return
+    <>
+      <header class="site-header"><div class="header-inner">
+        <a class="logo" href="/">Forum</a>
+        <form class="search" action="/" method="get"><input name="q" value={words'} placeholder="Search" aria-label="Search" /></form>
+        <nav class="main-nav"><a href="/people">People</a></nav>
+        <div class="header-actions">{actions}</div>
+      </div></header>
+      <main class="page">{children}</main>
+    </>
+
+userActions :: Auth.User -> Server Html
+userActions user = do
+  writes <- Auth.isAllowed "forum.write"
+  moderates <- Auth.isAllowed "forum.moderate"
+  end <- Db.one "SELECT suspended_until FROM users WHERE id = ?" [Db.p user.id] :: Server (Maybe Until)
+  pure
+    <>
+      {if writes then <a class="btn btn-primary" href="/new">New thread</a> else <span class="suspended-tag">You may read, and write again from {end >>= (.suspendedUntil)} on</span>}
+      {if moderates then <a class="btn btn-ghost" href="/moderation">Reports</a> else mempty}
+      <Bell user={user.id} />
+      <a class="btn btn-ghost" href="/messages">Messages</a>
+      <a class="user-link" href={"/u/" <> tshow user.id}>{user.name}</a>
+      <SignOutButton />
+    </>
+
+bell :: Int -> Component
+bell user = do
+  news <- liveFrom ("user:" <> tshow user) Notices.count
+  return <a class="btn btn-ghost bell" href="/notices">News{if news > 0 then <span class="count-pill">{news}</span> else mempty}</a>
+
+signOutButton :: Component
+signOutButton = return <button type="button" class="btn btn-ghost btn-sm" onClick={do { signOut; navigate "/"; reload }}>Sign out</button>
+
+-- @NotFound
+notFound :: Component
+notFound = return <div class="empty"><h1 class="empty-title">There is no such page</h1><p><a href="/">To the threads</a></p></div>

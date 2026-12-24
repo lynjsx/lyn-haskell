@@ -22,7 +22,7 @@ async function withAccounts(name, host) {
 }
 
 // A public demo: DEMO_LOGIN=on shows the password of the accounts, and only then
-for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.example'], ['coop', 'coop.example']]) {
+for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.example'], ['coop', 'coop.example'], ['forum', 'forum.example']]) {
   const dir = example(name), env = { DEMO_PASSWORD: 'the shown word', LYN_JOBS: 'off', APP_ENV: 'production', APP_KEY: 'zq8f3nVx0LwT7pRk2HsYb5JcEu9GmDa1' };
   await run(['migrate', dir], { env });
   let s = await serve(dir, { env });
@@ -482,6 +482,142 @@ for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.exa
   l.close();
   same([(await s.say(maya, 'App.Coop.waiting')).map(w => w.name), await why('', 'App.Accounts.apply', 'Eve', 'maya@coop.example', 'only for this test'), await why('', 'App.Accounts.apply', 'Eve', 'eve@coop.example', 'short')], [['Nico Ramos', 'Pia Lopez'], 'This address is taken.', 'The password needs 10 characters or more.'], 'coop: a request');
   same([(await s.say(maya, 'App.Coop.admit', 6)).length, await account(nico)], [1, [0, 0, 0]], 'coop: admitted');
+  await s.stop();
+}
+{ // ---- forum ----
+  const s = await withAccounts('forum', 'forum.example');
+  await s.closed(['/new', '/settings', '/notices', '/messages', '/moderation'], [['App.Forum.open', 1, 'a', 'b', {}], ['App.Forum.choose', 4, 1], ['App.Forum.keep', 2], ['App.Forum.pin', 2, true], ['App.Forum.preview', 'x'], ['App.Forum.similar', 'x'], ['App.Notices.list'], ['App.Notices.readAll'], ['App.People.save', 'x'], ['App.People.password', 'a', 'b'], ['App.People.talks'], ['App.People.talk', 1], ['App.People.send', 1, 'x'], ['App.Moderation.report', 2, 'x'], ['App.Moderation.queue'], ['App.Moderation.decide', 1, true], ['App.Moderation.suspend', 2, 1], ['App.Moderation.revisions', 2], ['App.Forum.reply', 2, 'x'], ['App.Forum.edit', 2, 'x'], ['App.Forum.vote', 2], ['App.Forum.solve', 2], ['App.Forum.hide', 2, true], ['App.Forum.lock', 2, true]]);
+  const maya = await s.as('maya'), kenji = await s.as('kenji'), ada = await s.as('ada');
+  const why = async (cookie, fn, ...args) => (await rpc(s, fn, args, { cookie })).json.error, page = async (u, cookie = '') => (await ask(s, u, { cookie })).text;
+  const list = async u => [...(await page(u)).matchAll(/class="thread-title"[^>]*>([^<]*)</g)].map(m => m[1]);
+  const guest = await page('/t/2');
+  same([guest.includes('The spring inside'), guest.includes('Buy cheap'), (await page('/t/2', ada)).includes('Buy cheap'), (await page('/t/2', maya)).includes('Buy cheap'), /@forum\.example/.test(guest), (await ask(s, '/t/99')).status], [true, false, false, true, false, 404], 'forum: all may read, but not what is hidden');
+  same([await list('/?q=100%25'), await list('/?q=cheap'), await list('/?category=garden'), await list('/?q=%27%22%3Cb%3E'), (await page('/?q=%3Cb%3Ex')).includes('<b>x')], [['100% wool or not?'], [], ['What grows on a dark balcony?'], [], false], 'forum: search');
+  same([await s.say(ada, 'App.Forum.hide', 5, true), await s.say(ada, 'App.Forum.lock', 2, true), await s.say(ada, 'App.Forum.edit', 2, 'x'), await s.say(maya, 'App.Forum.edit', 2, 'x'), await s.say(ada, 'App.Forum.solve', 4), await s.say(ada, 'App.Forum.vote', 3), await s.say(ada, 'App.Forum.pin', 2, true), await s.say(ada, 'App.Moderation.queue'), await s.say(ada, 'App.Moderation.revisions', 2), await s.say(ada, 'App.Moderation.suspend', 2, 1), (await ask(s, '/moderation', { cookie: ada })).status], [403, 403, 403, 403, 403, 404, 403, 403, 403, 403, 403], 'forum: who may what');
+  same([await why(maya, 'App.Forum.reply', 1, 'x'), await why(ada, 'App.Forum.vote', 4), await why(ada, 'App.Forum.reply', 2, ' '), await why(ada, 'App.Forum.open', 9, 'a', 'b', {}), await why(ada, 'App.Forum.open', 1, '', 'b', {})], ['This thread is closed.', 'Not for your own post.', '1 to 10,000 characters, please.', 'Where does it belong?', 'A title of at most 200 characters, please.'], 'forum: what cannot be');
+  const home = await open(s, '/');
+  await home.idle(300);
+  const p = await open(s, '/t/2', { jar: s.jar(kenji) });
+  same([p.all('.post').length, p.all('.is-solution .post-author-name').map(e => e.textContent), p.all('.hide-post').length, p.all('.edit-post').length, p.all('.vote-post').map(b => b.disabled)], [3, ['Ada'], 0, 1, [true, false, false]], 'forum: a thread');
+  await p.click(p.all('.vote-post')[2]);
+  await p.idle(50);
+  same(p.all('.vote-post')[2].textContent, 'Vote (1)', 'forum: a vote taken back');
+  await p.type('#reply textarea', 'Quiet now.\n<img src=x onerror=alert(1)>');
+  await p.submit('#reply');
+  await p.idle(50);
+  same([p.all('.post-body').at(-1).textContent, p.all('img').length, p.find('#reply textarea').value], ['Quiet now.<img src=x onerror=alert(1)>', 0, ''], 'forum: an answer is text');
+  await p.click(p.all('.edit-post')[0]);
+  await p.type('.post textarea', 'It rang.');
+  await p.submit('.post form');
+  await p.idle(50);
+  same([p.all('.post-body')[0].textContent, p.all('.post-head')[0].textContent.endsWith(', edited'), p.errors], ['It rang.', true, []], 'forum: edited');
+  p.close();
+  await home.until(() => home.text('.fresh'), 'new posts');
+  same([home.text('.fresh'), home.errors], ['There are new posts', []], 'forum: the first page hears of it');
+  home.close();
+  const m = await open(s, '/t/3', { jar: s.jar(maya) });
+  await m.click(m.all('.hide-post')[0]);
+  await m.click('.thread-header .lock');
+  await m.idle(50);
+  same([m.all('.is-hidden').length, m.find('#reply'), (await page('/t/3')).includes('two hours of sun'), await why(ada, 'App.Forum.reply', 3, 'x'), m.errors], [1, null, false, 'This thread is closed.', []], 'forum: a moderator hides and closes');
+  m.close();
+  const n = await open(s, '/new', { jar: s.jar(ada) });
+  await n.type('select', '2');
+  await n.type('input[name=title]', 'Moss & <stone>');
+  await n.type('textarea', 'Who likes it?');
+  await n.submit('.content-narrow form');
+  await n.until(() => n.window.location.pathname !== '/new' && n.find('.cat-chip'), 'the new thread');
+  same([n.window.location.pathname, n.text('h1'), n.text('.cat-chip'), n.errors], ['/t/5', 'Moss & <stone>', 'Garden', []], 'forum: a new thread');
+  n.close();
+  // ---- Markdown: marks become tags, and nothing else does
+  const md = async text => (await s.say(ada, 'App.Forum.preview', text)).map(b => [b.kind, ...b.rows.map(l => l.map(x => (x.code ? 'c' : '') + (x.bold ? 'b' : '') + (x.italic ? 'i' : '') + (x.href ? `<${x.href}>` : '') + ':' + x.text).join('|'))]);
+  same(await md('## Two\n\na **b** and *c*, `**d**`\nnext\n- one\n- two\n1. first\n> said\n```\nif (a < b)\n  c\n```'), [['h', ':Two'], ['p', ':a |b:b|: and |i:c|:, |c:**d**', ':next'], ['ul', ':one', ':two'], ['ol', ':first'], ['quote', ':said'], ['code', ':if (a < b)', ':  c']], 'forum: Markdown');
+  same(await md('[here](https://a.example/x) [no](javascript:alert(1)) [no](//b.example) https://c.example @Kenji. a@b.example'), [['p', '<https://a.example/x>:here|: |:[no](javascript:alert(1)) |:[no](//b.example) |<https://c.example>:https://c.example|: |</u/Kenji>:@Kenji|:. a@b.example']], 'forum: links go to the web or stay here');
+  same(await md('2 * 3 and ** alone `x'), [['p', ':2 * 3 and ** alone `x']], 'forum: a mark without its partner stays');
+  // ---- polls, tags, what one keeps
+  const w = await open(s, '/t/4', { jar: s.jar(ada) });
+  same([w.all('.poll-option').map(e => e.querySelector('.poll-pct').textContent), w.all('.tag').map(e => e.textContent)], [['1', '1', '0'], ['wool']], 'forum: a poll');
+  await w.click(w.all('.poll-option button')[2]);
+  await w.click(w.all('.poll-option button')[1]);
+  await w.click('.keep');
+  await w.idle(50);
+  same([w.all('.poll-option').map(e => e.querySelector('.poll-pct').textContent), w.text('.keep'), w.errors], [['1', '2, yours too', '0'], 'Forget it', []], 'forum: one vote, and it is kept');
+  await w.click('.quote-post');
+  await w.type('#reply textarea', w.find('#reply textarea').value + '**Yes**, @Kenji and @Maya');
+  await w.click(w.all('#reply button')[1]);
+  await w.idle(50);
+  same([w.text('.editor-preview .md-quote'), w.text('.editor-preview strong'), w.all('.editor-preview a').map(e => e.getAttribute('href'))], ['@Leo: Is a jumper of <50% wool still warm?', 'Yes', ['/u/Leo', '/u/Kenji', '/u/Maya']], 'forum: how it looks');
+  await w.submit('#reply');
+  await w.idle(50);
+  same([w.all('.post').at(-1).querySelector('strong').textContent, w.all('.editor-preview').length], ['Yes', 0], 'forum: and there it stands');
+  w.window.prompt = () => 'Too short';
+  await w.click(w.all('.report-post')[0]);
+  await w.idle(50);
+  same([w.text('[role=status]'), await why(ada, 'App.Moderation.report', 7, 'again'), w.errors], ['Thank you. A moderator will look at it.', 'You have said so already.', []], 'forum: a report');
+  w.close();
+  same([await why(ada, 'App.Forum.choose', 4, 99), await why(ada, 'App.Forum.choose', 2, 1), await list('/?tag=wool'), (await list('/?order=open')).includes('My bicycle bell rings by itself'), (await list('/'))[0]], ['This poll has no such answer.', 'This poll has no such answer.', ['100% wool or not?'], false, 'Welcome: how we talk here'], 'forum: tags, open questions, what is on top');
+  const poll = { tags: 'Moss, stone', question: 'Dry?', options: 'Yes\nNo\n' };
+  same([await why(ada, 'App.Forum.open', 1, 'a', 'b', { tags: 'a,b,c,d' }), await why(ada, 'App.Forum.open', 1, 'a', 'b', { tags: '<b>' }), await why(ada, 'App.Forum.open', 1, 'a', 'b', { question: 'x', options: 'y' }), (await s.say(ada, 'App.Forum.similar', 'Another bicycle bell')).map(t => t.id)],
+    ['At most three tags, of letters, digits and -.', 'At most three tags, of letters, digits and -.', 'A poll has a question and two to eight answers, one on each line.', [2]], 'forum: tags and polls that are none');
+  const made = await page(`/t/${await s.say(ada, 'App.Forum.open', 2, 'Moss on stone', 'Ask @Leo', poll)}`);
+  check(made.includes('href="/?tag=moss"') && made.includes('Dry?') && !made.includes('poll-pct">1'), 'forum: a thread with tags and a poll', made.slice(0, 1500));
+  // ---- news and messages
+  const news = async c => (await s.say(c, 'App.Notices.list')).map(n => [n.name, n.kind]);
+  const leo = await s.as('leo');
+  same([await news(leo), await news(kenji), await s.say(leo, 'App.Notices.count'), (await s.say(leo, 'App.Notices.readAll')).every(n => n.seen), await s.say(leo, 'App.Notices.count'), await s.say('', 'App.Notices.count')], [[['Ada', 'mention'], ['Ada', 'reply']], [['Ada', 'mention']], 2, true, 0, 0], 'forum: news, for whom they are');
+  await s.say(kenji, 'App.Forum.solve', 4); await s.say(kenji, 'App.Forum.solve', 4);
+  same((await news(ada))[0], ['Kenji', 'solution'], 'forum: "this helped" is news');
+  const g = await open(s, '/messages?with=3', { jar: s.jar(kenji) });
+  same([g.text('.conversation h2'), g.all('.msg-body').map(e => e.textContent)], ['Ada', ['Did the spring hold?']], 'forum: messages');
+  await g.type('.send-box textarea', 'It did <3');
+  await g.submit('.send-box');
+  await g.idle(50);
+  same([g.all('.msg-body').map(e => e.textContent), g.all('.msg.mine').length, g.text('.conv-preview'), g.errors], [['Did the spring hold?', 'It did <3'], 1, 'It did <3', []], 'forum: an answer');
+  g.close();
+  same([(await s.say(ada, 'App.People.talk', 2)).length, await s.say(maya, 'App.People.talk', 2), await s.say(maya, 'App.People.talks'), (await page('/messages?with=2', maya)).includes('It did'), await why(ada, 'App.People.send', 3, 'x'), await why(ada, 'App.People.send', 99, 'x')], [2, [], [], false, 'To whom?', 'To whom?'], 'forum: for the two of them only');
+  // ---- people
+  const him = await page('/u/Ada'), nobody = await ask(s, '/u/Nobody');
+  same([/@forum\.example/.test(him), him.includes('Helper'), him.includes('Moderator'), nobody.status, (await page('/people')).includes('>Ada<')], [false, true, false, 404, true], 'forum: a profile, without the address');
+  const x = await open(s, '/settings', { jar: s.jar(ada) });
+  await x.type('#bio textarea', 'I like <moss>');
+  await x.submit('#bio');
+  await x.idle(50);
+  same([x.text('[role=status]'), x.all('.kept').map(e => e.textContent), x.errors], ['Saved.', ['100% wool or not?'], []], 'forum: settings');
+  await x.type(x.all('#password input')[0], 'only for this test');
+  await x.type(x.all('#password input')[1], 'another password');
+  await x.submit('#password');
+  await x.idle(50);
+  const again = await s.as('ada', 'another password'), here = Object.entries(x.jar).map(e => e.join('=')).join('; ');
+  same([await s.say(ada, 'App.Notices.list'), await s.as('ada'), again !== '', Array.isArray(await s.say(here, 'App.Notices.list')), x.errors], [401, '', true, true, []], 'forum: a new password ends the other sessions');
+  x.close();
+  const all = (await ask(s, '/my-data.json', { cookie: again })).json;
+  same([all.account.email, all.messages.length, JSON.stringify(all).includes('password'), (await ask(s, '/my-data.json')).status], ['ada@forum.example', 2, false, 401], 'forum: what it knows about oneself');
+  // ---- moderation
+  const q = await open(s, '/moderation', { jar: s.jar(maya) });
+  same(q.all('.report').map(e => e.querySelector('p').textContent), ['Kenji: Belongs to the garden', 'Ada: Too short'], 'forum: the reports');
+  await q.click('.report-actions button');
+  await q.idle(50);
+  same([q.all('.report').length, (await page('/t/4')).includes('A moderator has hidden this post.'), await why(maya, 'App.Moderation.decide', 1, true), q.errors], [0, true, 'This is decided already.', []], 'forum: hidden after a report');
+  q.close();
+  same((await s.say(maya, 'App.Moderation.revisions', 2)).map(e => e.body), ['On each cobblestone it rings. What can I do?'], 'forum: what stood there before');
+  const z = await open(s, '/u/2', { jar: s.jar(maya) });
+  await z.click('.suspend-panel button');
+  await z.idle(50);
+  same([z.text('.suspend-panel'), await s.say(kenji, 'App.Forum.reply', 2, 'x'), await s.say(kenji, 'App.People.send', 3, 'x'), (await page('/', kenji)).includes('You may read, and write again from'), await why(maya, 'App.Moderation.suspend', 1, 5), z.errors], ['May write again', 403, 403, true, 'Not a moderator.', []], 'forum: who may only read for a week');
+  await z.click('.suspend-panel button');
+  await z.idle(50);
+  same(Array.isArray((await s.say(kenji, 'App.Forum.reply', 2, 'Back')).posts), true, 'forum: and then writes again');
+  z.close();
+  // ---- for programs
+  const api = await ask(s, '/api/v1/threads?tag=bicycle'), one = await ask(s, '/api/v1/threads/2');
+  same([api.json.threads.map(t => t.id), api.json.more, one.json.posts.some(e => e.body.includes('cheap')), /@forum|password/.test(api.text + one.text), (await ask(s, '/api/v1/threads/99')).status], [[2], false, false, false, 404], 'forum: as JSON');
+  for (const u of ['/', '/new', '/t/2', '/t/4', '/u/3', '/people', '/settings', '/notices', '/messages', '/moderation']) for (const [n, c] of Object.entries({ maya, leo, nobody: '' })) {
+    const r = await ask(s, u, { cookie: c });
+    if (r.status === 403 || r.status === 302) continue;
+    const e = await open(s, u, { jar: c ? s.jar(c) : {} });
+    same([e.all('h1').length, e.errors], [1, []], `forum: ${u} for ${n}`);
+    e.close();
+  }
   await s.stop();
 }
 done('demos');

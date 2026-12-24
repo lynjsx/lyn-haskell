@@ -1,0 +1,33 @@
+import App.Accounts
+
+login :: Component
+login = do
+  Page.title "Sign in"
+  user <- Auth.user
+  when (isJust user) $ Http.redirect "/"
+  demo <- demoPassword
+  fresh <- state False
+  name <- state ""
+  email <- state "maya@forum.example"
+  password <- state demo
+  let enter = do
+        if fresh then signUp name email password else signIn email password
+        navigate "/"
+        reload
+      choose n = do
+        email =: T.toLower n <> "@forum.example"
+        password =: demo
+      names = ["Maya", "Kenji", "Ada", "Leo"] :: [Text]
+  return
+    <div class="auth-page"><div class="auth-card card">
+      <h1>{if fresh then "Join in" else "Sign in"}</h1>
+      <form class="stack" onSubmit={enter}>
+        {if fresh then <label class="field"><span>Name that all see</span><input class="input" name="name" value={name} onInput={\e -> name =: targetValue e} required /></label> else mempty}
+        <label class="field"><span>Email</span><input class="input" type="email" value={email} onInput={\e -> email =: targetValue e} required /></label>
+        <label class="field"><span>Password</span><input class="input" type="password" value={password} onInput={\e -> password =: targetValue e} required /></label>
+        <button type="submit" class="btn btn-primary btn-block">{if fresh then "Join" else "Sign in"}</button>
+        <button type="button" class="btn btn-ghost btn-block" onClick={do { fresh =: not fresh; email =: "" }}>{if fresh then "I have an account" else "I am new here"}</button>
+      </form>
+      <p class="muted small">Maya is the moderator; Kenji, Ada and Leo write: {"<name>@forum.example"}. {if T.null demo then "The password is DEMO_PASSWORD of .env, or it stands in the log of the server." else "The password of all is " <> demo <> "."}</p>
+      {if T.null demo then mempty else <div class="row">{[ <button key={n} type="button" class="btn btn-sm" onClick={choose n}>{n}</button> | n <- names ]}</div>}
+    </div></div>

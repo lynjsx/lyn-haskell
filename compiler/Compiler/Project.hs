@@ -313,7 +313,7 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
           perr p = Err s.rel p.at.line p.at.col p.code p.message
           uses = nub [ m | t <- f2.tags, Just ((m, _, _, _) : _) <- [Map.lookup t known], m /= me ]
           es = if null f1.problems then errs ++ map perr f2.problems ++ concatMap (check s) fs else map perr f1.problems
-      in (Module s.rel me fs ds (generate s me h uses imps ds f2) uses imps f2.toks f2.places, es)
+      in (Module s.rel me fs ds (generate s me h (map (.name) fs) uses imps ds f2) uses imps f2.toks f2.places, es)
 
     tagOf :: String -> TagUse -> Either Problem String
     tagOf me t = case Map.lookup t.tagName known of
@@ -419,10 +419,11 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
       ] where e p c t = Err s.rel p.line p.col c t
 
 -- | The Haskell of one file: its own lines, with the imports that Lyn adds and the instances of its types
-generate :: Source -> String -> Head -> [String] -> [String] -> [Data] -> F.Front -> String
-generate s me h uses imps ds f = concat
+-- What the file defines itself hides what Lyn has under this name: reload, classes
+generate :: Source -> String -> Head -> [String] -> [String] -> [String] -> [Data] -> F.Front -> String
+generate s me h own uses imps ds f = concat
   [ pragmas, headText, "\n"
-  , unlines (["import Lyn", "import qualified Lyn.Internal as Lyn_"] ++ ["import qualified " ++ m ++ " as " ++ a | (m, a) <- preludeImports, not (ownAlias a)] ++ ["import qualified " ++ m | m <- uses])
+  , unlines (["import Lyn" ++ (if null own then "" else " hiding (" ++ intercalate ", " own ++ ")"), "import qualified Lyn.Internal as Lyn_"] ++ ["import qualified " ++ m ++ " as " ++ a | (m, a) <- preludeImports, not (ownAlias a)] ++ ["import qualified " ++ m | m <- uses])
   , "{-# LINE ", show restLine, " ", show s.rel, " #-}\n", replicate (restCol - 1) ' ', rest, "\n"
   , concatMap instances ds, "default (Int, Double, T.Text)\n" ]
   where

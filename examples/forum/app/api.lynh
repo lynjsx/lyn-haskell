@@ -1,0 +1,32 @@
+module App.Api where
+
+-- The forum for programs: what everybody can read, as JSON
+
+import App.Forum
+
+data Found = Found { page :: Int, more :: Bool, threads :: [Row] }
+
+-- @Route "GET" "/api/v1/threads"
+-- @Public
+-- @RateLimit 60 60
+apiThreads :: Server Found
+apiThreads = do
+  category <- Http.query "category"
+  words <- Http.query "q"
+  tag <- Http.query "tag"
+  page <- pageOf <$> Http.query "page"
+  found <- App.Forum.threads Asked { category, words, tag, order = "", page }
+  pure Found { page, more = length found > perPage, threads = take perPage found }
+
+data ApiPost = ApiPost { id :: Int, body, at, writer :: Text, votes :: Int }
+data ApiThread = ApiThread { id :: Int, title, category :: Text, solutionId :: Maybe Int, posts :: [ApiPost] }
+
+-- @Route "GET" "/api/v1/threads/{id}"
+-- @Public
+-- @RateLimit 60 60
+apiThread :: Server ApiThread
+apiThread = do
+  asked <- Http.param "id"
+  t <- headOf (fromMaybe 0 (readText asked))
+  posts <- Db.query "SELECT p.id, p.body, p.at, u.name AS writer, (SELECT COUNT(*) FROM votes WHERE post_id = p.id) AS votes FROM posts p JOIN users u ON u.id = p.user_id WHERE p.thread_id = ? AND NOT p.hidden ORDER BY p.id" [Db.p t.id]
+  pure ApiThread { id = t.id, title = t.title, category = t.slug, solutionId = t.solutionId, posts }

@@ -145,6 +145,21 @@ big = do
 -- @Public
 same :: Int -> Server Int
 same n = pure n
+
+-- @Rpc
+-- @Public
+double :: Int -> Server Int
+double n = pure (n * 2)
+
+-- Lyn has a function of this name; the file's own one counts
+classes :: [Text] -> Text
+classes = T.intercalate "+"
+
+-- @Page "/passed"
+passed :: Component
+passed = do
+  got <- state ([] :: [Int])
+  return <main><b>{classes ["a", "b"]}</b><i>{got}</i><button onClick={do { l <- forM [1, 2] double; got =: l }}>double</button></main>
 `,
 });
 const s = await serve(dir);
@@ -163,6 +178,9 @@ await p.click('#toggle'); await p.click('#toggle');
 same(p.bare(p.find('#raw')), '<b><lyn-html style="display:contents"><i>raw</i></lyn-html></b>', 'and drawn by the browser');
 same(p.errors, [], 'no errors'); p.close();
 
+p = await open(s, '/passed');
+await p.click('button'); await p.idle(60);
+same([p.text('b'), p.text('i'), p.errors], ['a+b', '24', []], 'a server function that is passed on, and an own name'); p.close();
 p = await open(s, '/form');
 await p.submit('form'); await p.idle(60);
 same(p.text('#problem'), 'title: Give it a title', 'what the function says no to');

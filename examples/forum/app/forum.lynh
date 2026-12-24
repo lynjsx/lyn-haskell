@@ -1,0 +1,226 @@
+module App.Forum where
+
+import App.Accounts (me)
+import App.Markdown (Block, blocks)
+import qualified App.Notices as Notices
+
+-- How many posts there are; the first page says when there are new ones
+-- @Rpc
+-- @Public
+count :: Server Int
+count = Db.value "SELECT COUNT(*) FROM posts WHERE hidden = 0" []
+
+data Row = Row { id :: Int, title :: Text, locked, pinned, poll :: Bool, tags :: Maybe Text, solutionId :: Maybe Int, writer, category, slug, color :: Text, replies :: Int, last :: Text, votes :: Int } deriving (Show, Eq)
+
+perPage :: Int
+perPage = 20
+
+data Asked = Asked { category, words, tag, order :: Text, page :: Int }
+
+-- One more than a page shows, so that one knows whether there is another page.
+-- order: "" is the newest talk first, "votes", or "open" for what has no answer that helped
+threads :: Asked -> Server [Row]
+threads a = Db.query "SELECT t.id, t.title, t.locked, t.pinned, (SELECT group_concat(tag, ' ') FROM tags WHERE thread_id = t.id) AS tags, EXISTS (SELECT 1 FROM polls WHERE thread_id = t.id) AS poll, t.solution_id, u.name AS writer, c.name AS category, c.slug, c.color, COUNT(p.id) - 1 AS replies, COALESCE(MAX(p.at), '') AS last, (SELECT COUNT(*) FROM votes v JOIN posts f ON f.id = v.post_id WHERE f.thread_id = t.id) AS votes FROM threads t JOIN users u ON u.id = t.user_id JOIN categories c ON c.id = t.category_id LEFT JOIN posts p ON p.thread_id = t.id AND p.hidden = 0 WHERE (?1 = '' OR c.slug = ?1) AND (?5 = '' OR EXISTS (SELECT 1 FROM tags g WHERE g.thread_id = t.id AND g.tag = ?5)) AND (?6 <> 'open' OR (t.solution_id IS NULL AND NOT t.locked)) AND (?2 = '' OR instr(lower(t.title), lower(?2)) OR EXISTS (SELECT 1 FROM posts x WHERE x.thread_id = t.id AND x.hidden = 0 AND instr(lower(x.body), lower(?2)))) GROUP BY t.id ORDER BY t.pinned DESC, CASE WHEN ?6 = 'votes' THEN votes ELSE 0 END DESC, last DESC, t.id DESC LIMIT ?3 OFFSET ?4" [Db.p a.category, Db.p a.words, Db.p (perPage + 1), Db.p ((a.page - 1) * perPage), Db.p a.tag, Db.p a.order]
+
+-- The page of an address: a number from 1 on
+pageOf :: Text -> Int
+pageOf asked = case readText asked of
+  Just n | n >= 1 && n <= 10000 -> n
+  _ -> 1
+
+data Head = Head { id, userId :: Int, title, category, slug, color :: Text, locked, pinned :: Bool, solutionId :: Maybe Int }
+
+headOf :: Int -> Server Head
+headOf i = Db.one "SELECT t.*, c.name AS category, c.slug, c.color FROM threads t JOIN categories c ON c.id = t.category_id WHERE t.id = ?" [Db.p i] >>= maybe (fail' 404 "There is no such thread.") pure
+
+data Stored = Stored { id, userId :: Int, at :: Text, hidden, edited :: Bool, body, name, role :: Text, votes :: Int, voted :: Bool }
+data Post = Post { id, userId :: Int, at :: Text, hidden, edited :: Bool, body :: Text, blocks :: [Block], name, role :: Text, votes :: Int, voted :: Bool } deriving (Show, Eq)
+
+-- The posts of a thread. The words of a hidden one are for moderators only.
+postsOf :: Int -> Server [Post]
+postsOf thread = do
+  user <- me
+  moderates <- Auth.isAllowed "forum.moderate"
+  rows <- Db.query "SELECT p.id, p.user_id, p.at, p.hidden, p.edited, CASE WHEN p.hidden AND NOT ?3 THEN '' ELSE p.body END AS body, u.name, u.role, (SELECT COUNT(*) FROM votes WHERE post_id = p.id) AS votes, EXISTS (SELECT 1 FROM votes WHERE post_id = p.id AND user_id = ?2) AS voted FROM posts p JOIN users u ON u.id = p.user_id WHERE p.thread_id = ?1 ORDER BY p.id" [Db.p thread, Db.p user, Db.p moderates] :: Server [Stored]
+  pure [ Post { id = p.id, userId = p.userId, at = p.at, hidden = p.hidden, edited = p.edited, body = p.body, blocks = App.Markdown.blocks p.body, name = p.name, role = p.role, votes = p.votes, voted = p.voted } | p <- rows ]
+
+data Option = Option { id :: Int, text :: Text, votes :: Int } deriving (Show, Eq)
+data Poll = Poll { question :: Text, allVotes :: Int, mine :: Maybe Int, options :: [Option] } deriving (Show, Eq)
+data Question = Question { id :: Int, question :: Text, allVotes :: Int, mine :: Maybe Int }
+
+-- How a poll stands; who voted for what stays between them and the database
+pollOf :: Int -> Server (Maybe Poll)
+pollOf thread = do
+  user <- me
+  found <- Db.one "SELECT id, question, (SELECT COUNT(*) FROM poll_votes WHERE poll_id = polls.id) AS all_votes, (SELECT option_id FROM poll_votes WHERE poll_id = polls.id AND user_id = ?) AS mine FROM polls WHERE thread_id = ?" [Db.p user, Db.p thread] :: Server (Maybe Question)
+  forM found $ \q -> do
+    options <- Db.query "SELECT id, text, (SELECT COUNT(*) FROM poll_votes WHERE option_id = o.id) AS votes FROM poll_options o WHERE poll_id = ? ORDER BY id" [Db.p q.id]
+    pure Poll { question = q.question, allVotes = q.allVotes, mine = q.mine, options }
+
+data Thread = Thread { locked, pinned :: Bool, solutionId :: Maybe Int, poll :: Maybe Poll, kept :: Bool, posts :: [Post] } deriving (Show, Eq)
+
+threadOf :: Int -> Server Thread
+threadOf i = do
+  t <- headOf i
+  user <- me
+  poll <- pollOf i
+  kept <- Db.value "SELECT EXISTS (SELECT 1 FROM bookmarks WHERE user_id = ? AND thread_id = ?)" [Db.p user, Db.p i]
+  posts <- postsOf i
+  pure Thread { locked = t.locked, pinned = t.pinned, solutionId = t.solutionId, poll, kept, posts }
+
+data OnePost = OnePost { id, threadId, userId, askedBy :: Int, body :: Text, hidden, locked :: Bool }
+
+onePost :: Int -> Server OnePost
+onePost i = do
+  found <- Db.one "SELECT p.*, t.locked, t.user_id AS asked_by FROM posts p JOIN threads t ON t.id = p.thread_id WHERE p.id = ?" [Db.p i]
+  moderates <- Auth.isAllowed "forum.moderate"
+  case found of
+    Just p | moderates || not (p :: OnePost).hidden -> pure p
+    _ -> fail' 404 "This post is gone."
+
+wordsOf :: Text -> Server Text
+wordsOf given = do
+  let text = T.strip given
+  when (T.null text || T.length text > 10000) $ fail' 422 "1 to 10,000 characters, please."
+  pure text
+
+-- Tags with commas between, and the answers of a poll, one on each line
+data More = More { tags, question, options :: Maybe Text }
+
+-- @Rpc
+-- @Permission "forum.write" label="Write" group="Forum"
+-- @RateLimit 10 60
+open :: Int -> Text -> Text -> More -> Server Int
+open category given body more = do
+  user <- me
+  let title = T.strip given
+      listOf mark = filter (not . T.null) . map T.strip . T.splitOn mark . fromMaybe ""
+      tags = map T.toLower (listOf "," more.tags)
+      good tag = T.length tag <= 24 && T.all (`elem` ['a' .. 'z'] ++ ['0' .. '9'] ++ "-") tag
+      question = T.strip (fromMaybe "" more.question)
+      options = listOf "\n" more.options
+  when (T.null title || T.length title > 200) $ fail' 422 "A title of at most 200 characters, please."
+  text <- wordsOf body
+  there <- Db.value "SELECT COUNT(*) FROM categories WHERE id = ?" [Db.p category] :: Server Int
+  when (there == 0) $ fail' 422 "Where does it belong?"
+  unless (length tags <= 3 && all good tags) $ fail' 422 "At most three tags, of letters, digits and -."
+  unless (T.null question || (length options `elem` [2 .. 8] && T.length question <= 200 && all ((<= 100) . T.length) options)) $ fail' 422 "A poll has a question and two to eight answers, one on each line."
+  i <- Db.transaction $ do
+    i <- Db.insert "INSERT INTO threads (category_id, user_id, title) VALUES (?, ?, ?)" [Db.p category, Db.p user, Db.p title]
+    _ <- Db.insert "INSERT INTO posts (thread_id, user_id, body) VALUES (?, ?, ?)" [Db.p i, Db.p user, Db.p text]
+    forM_ tags $ \tag -> Db.exec "INSERT OR IGNORE INTO tags VALUES (?, ?)" [Db.p i, Db.p tag]
+    unless (T.null question) $ do
+      poll <- Db.insert "INSERT INTO polls (thread_id, question) VALUES (?, ?)" [Db.p i, Db.p question]
+      forM_ options $ \o -> Db.insert "INSERT INTO poll_options (poll_id, text) VALUES (?, ?)" [Db.p poll, Db.p o]
+    pure i
+  Notices.ofPost i 0 text
+  Live.publish "forum" ()
+  pure i
+
+-- @Rpc
+-- @Permission "forum.write"
+-- @RateLimit 20 60
+reply :: Int -> Text -> Server Thread
+reply i body = do
+  user <- me
+  t <- headOf i
+  when t.locked $ fail' 422 "This thread is closed."
+  text <- wordsOf body
+  _ <- Db.insert "INSERT INTO posts (thread_id, user_id, body) VALUES (?, ?, ?)" [Db.p i, Db.p user, Db.p text]
+  Notices.ofPost i t.userId text
+  Live.publish "forum" ()
+  threadOf i
+
+-- One's own post only, a moderator's hand included
+-- @Rpc
+-- @Permission "forum.write"
+edit :: Int -> Text -> Server Thread
+edit i body = do
+  user <- me
+  p <- onePost i
+  when (p.userId /= user) $ fail' 403 "This is somebody else's post."
+  when p.locked $ fail' 422 "This thread is closed."
+  text <- wordsOf body
+  _ <- Db.insert "INSERT INTO revisions (post_id, body) VALUES (?, ?)" [Db.p i, Db.p p.body]
+  _ <- Db.exec "UPDATE posts SET body = ?, edited = 1 WHERE id = ?" [Db.p text, Db.p i]
+  threadOf p.threadId
+
+-- @Rpc
+-- @Permission "forum.write"
+vote :: Int -> Server Thread
+vote i = do
+  user <- me
+  p <- onePost i
+  when (p.userId == user) $ fail' 422 "Not for your own post."
+  taken <- Db.exec "DELETE FROM votes WHERE post_id = ? AND user_id = ?" [Db.p i, Db.p user]
+  when (taken == 0) $ void $ Db.exec "INSERT INTO votes VALUES (?, ?)" [Db.p i, Db.p user]
+  threadOf p.threadId
+
+-- Who asked says which answer helped
+-- @Rpc
+-- @Permission "forum.write"
+solve :: Int -> Server Thread
+solve i = do
+  user <- me
+  p <- onePost i
+  moderates <- Auth.isAllowed "forum.moderate"
+  unless (p.askedBy == user || moderates) $ fail' 403 "Only who asked can say that."
+  _ <- Db.exec "UPDATE threads SET solution_id = CASE WHEN solution_id = ?1 THEN NULL ELSE ?1 END WHERE id = ?2" [Db.p i, Db.p p.threadId]
+  t <- headOf p.threadId
+  when (t.solutionId == Just i) $ Notices.tell p.userId "solution" (Just p.threadId)
+  threadOf p.threadId
+
+-- @Rpc
+-- @Permission "forum.moderate" label="Hide posts and close threads" group="Forum"
+hide :: Int -> Bool -> Server Thread
+hide i yes = do
+  p <- onePost i
+  _ <- Db.exec "UPDATE posts SET hidden = ? WHERE id = ?" [Db.p yes, Db.p i]
+  threadOf p.threadId
+
+-- @Rpc
+-- @Permission "forum.moderate"
+lock :: Int -> Bool -> Server Thread
+lock i yes = Db.exec "UPDATE threads SET locked = ? WHERE id = ?" [Db.p yes, Db.p i] >> threadOf i
+
+-- @Rpc
+-- @Permission "forum.moderate"
+pin :: Int -> Bool -> Server Thread
+pin i yes = Db.exec "UPDATE threads SET pinned = ? WHERE id = ?" [Db.p yes, Db.p i] >> threadOf i
+
+-- One vote for each person; another answer replaces it
+-- @Rpc
+-- @Permission "forum.write"
+choose :: Int -> Int -> Server Thread
+choose i option = do
+  user <- me
+  t <- headOf i
+  when t.locked $ fail' 422 "This thread is closed."
+  n <- Db.exec "INSERT INTO poll_votes (poll_id, user_id, option_id) SELECT p.id, ?1, o.id FROM polls p JOIN poll_options o ON o.poll_id = p.id WHERE p.thread_id = ?2 AND o.id = ?3 ON CONFLICT DO UPDATE SET option_id = excluded.option_id" [Db.p user, Db.p i, Db.p option]
+  when (n == 0) $ fail' 404 "This poll has no such answer."
+  threadOf i
+
+-- @Rpc
+-- @Auth
+keep :: Int -> Server Thread
+keep i = do
+  user <- me
+  _ <- headOf i
+  gone <- Db.exec "DELETE FROM bookmarks WHERE user_id = ? AND thread_id = ?" [Db.p user, Db.p i]
+  when (gone == 0) $ void $ Db.exec "INSERT INTO bookmarks VALUES (?, ?)" [Db.p user, Db.p i]
+  threadOf i
+
+-- How a text will look
+-- @Rpc
+-- @Permission "forum.write"
+preview :: Text -> Server [Block]
+preview text = App.Markdown.blocks <$> wordsOf text
+
+data Similar = Similar { id :: Int, title :: Text } deriving (Show, Eq)
+
+-- Threads that are perhaps about the same, while one writes a title
+-- @Rpc
+-- @Permission "forum.write"
+similar :: Text -> Server [Similar]
+similar title = Db.query "SELECT t.id, t.title FROM threads t JOIN json_each(?) w ON instr(lower(t.title), w.value) GROUP BY t.id ORDER BY COUNT(*) DESC, t.id DESC LIMIT 5" [Db.p long]
+  where long = take 8 (filter ((> 3) . T.length) (T.words (T.toLower title)))
