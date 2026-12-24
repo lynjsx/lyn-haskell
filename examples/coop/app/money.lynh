@@ -1,0 +1,68 @@
+module App.Money where
+
+import App.Accounts (me)
+
+-- Each movement is a row, in cents. A balance is a sum of these; it stands nowhere else.
+balance :: Int -> Text -> Server Int
+balance user account = Db.value "SELECT COALESCE(SUM(cents), 0) FROM moves WHERE user_id = ? AND account = ?" [Db.p user, Db.p account]
+
+-- What moves: on which account, how many cents, and why
+data Move = Move Text Int Text
+
+move :: Int -> Move -> Server ()
+move user = moveFor user Nothing
+
+moveFor :: Int -> Maybe Int -> Move -> Server ()
+moveFor user loan (Move account cents what) = do
+  by <- me
+  void $ Db.insert "INSERT INTO moves (user_id, account, cents, note, by_id, loan_id) VALUES (?, ?, ?, ?, ?, ?)" [Db.p user, Db.p account, Db.p cents, Db.p what, Db.p by, Db.p loan]
+
+-- Out of one account and into another: both, or none
+transfer :: Int -> Maybe Int -> Move -> Move -> Server ()
+transfer user loan from to = Db.transaction (moveFor user loan from >> moveFor user loan to)
+
+-- Out of one's savings, when there is enough
+take' :: Int -> Text -> Server ()
+take' cents what = do
+  user <- me
+  enough user "savings" cents "There isn't that much in your savings."
+  move user (Move "savings" (negate cents) what)
+
+enough :: Int -> Text -> Int -> Text -> Server ()
+enough user account cents otherwise' = do
+  there <- balance user account
+  when (cents > there) $ fail' 422 otherwise'
+
+-- 12.5 is 1250 cents. More than two decimals, nothing, or too much is no amount
+toCents :: Double -> Maybe Int
+toCents amount
+  | not (exact > 0.5 && exact < 10000000.5) = Nothing
+  | abs (exact - fromIntegral whole) > 0.001 = Nothing
+  | otherwise = Just whole
+  where exact = amount * 100
+        whole = floor (exact + 0.5) :: Int
+
+amountOf :: Double -> Server Int
+amountOf = maybe (fail' 422 "An amount from 0.01 to 100,000, please.") pure . toCents
+
+-- What somebody wrote into a field; no number is 0, and that is no amount
+number :: Text -> Double
+number = fromMaybe 0 . readText . T.strip
+
+-- A text that somebody has to write, with at most so many characters
+textOf :: Text -> Int -> Text -> Server Text
+textOf given most otherwise' = do
+  let t = T.strip given
+  when (T.null t || T.length t > most) $ fail' 422 otherwise'
+  pure t
+
+-- Who did what, for the chair
+note :: Text -> Server ()
+note what = do
+  by <- me
+  void $ Db.insert "INSERT INTO log (by_id, what) VALUES (?, ?)" [Db.p by, Db.p what]
+
+has :: Text -> [Db.Param] -> Server Bool
+has sql given = do
+  n <- Db.value ("SELECT EXISTS (" <> sql <> ")") given
+  pure ((n :: Int) == 1)

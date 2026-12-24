@@ -1,0 +1,50 @@
+import App.Accounts (me)
+import App.Coop
+import App.Money (number)
+
+-- @Page "/desk"
+-- @Permission "cash.desk"
+desk :: Component
+desk = do
+  Page.title "Cash desk"
+  user <- me
+  first <- members
+  everybody <- state first
+  who <- state (0 :: Int)
+  amount <- state ""
+  let count way = do
+        everybody =: cash who way (number amount)
+        amount =: ""
+  return
+    <>
+      <TopBar title="Cash desk" about="What comes in and goes out over the counter" />
+      <div class="content">
+        <section class="card"><form onSubmit={count "in"}>
+          <div class="form-grid">
+            <label class="field"><span>Member</span><select value={who} onChange={\e -> who =: fromMaybe 0 (readText (targetValue e))}><option value="0">Who is it?</option>{[ <option value={m.id}>{m.name}</option> | m <- everybody, m.id /= user ]}</select></label>
+            <label class="field"><span>Amount</span><input type="number" min="0.01" step="0.01" value={amount} onInput={\e -> amount =: targetValue e} required /></label>
+          </div>
+          <div class="row-actions"><button type="submit" class="btn btn-primary" disabled={who == 0}>Take in</button><button type="button" class="btn" disabled={who == 0} onClick={count "out"}>Pay out</button></div>
+        </form></section>
+        <section class="card"><div class="table-wrap"><table>
+          <thead><tr><th>Member</th><th class="num">Savings</th></tr></thead>
+          <tbody>{[ <tr key={m.id}><td>{m.name}</td><td class="num">{formatMoney m.savings}</td></tr> | m <- everybody ]}</tbody>
+        </table></div></section>
+      </div>
+    </>
+
+-- @Page "/members"
+-- @Permission "members.admit"
+newMembers :: Component
+newMembers = do
+  Page.title "New members"
+  first <- waiting
+  applicants <- state first
+  return
+    <>
+      <TopBar title="New members" about="Who has applied" />
+      <div class="content"><section class="card">
+        {if null applicants then <p class="empty-state">Nobody waits.</p> else mempty}
+        {[ <p key={w.id} class="row-actions"><strong>{w.name}</strong> <span class="muted">{w.email}, {w.joined}</span> <button type="button" class="btn btn-sm btn-primary" onClick={applicants =: admit w.id}>Admit</button></p> | w <- applicants ]}
+      </section></div>
+    </>

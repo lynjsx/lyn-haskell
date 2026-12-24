@@ -184,7 +184,11 @@ addLets bs env = case bs of
 
 -- | Is it something to do in the browser? A let may hold that: let add by = n =: n + by
 actsIn :: Env -> [Name] -> Bool
-actsIn env = any (\n -> any (`is` n) assigns || maybe False acting (letOf env n))
+actsIn env = any (\n -> any (`is` n) assigns || browserAction n || maybe False acting (letOf env n))
+
+-- | navigate and the like, not what only looks at the event
+browserAction :: Name -> Bool
+browserAction n = modOf n == "Lyn.Browser" && occ n `notElem` ["targetValue", "targetChecked", "targetScroll", "targetFiles", "eventKey", "dragData", "formValue"]
 
 -- | What a let or where holds, on the server
 letsE :: Env -> HsLocalBinds GhcRn -> TcM (HsLocalBinds GhcRn)

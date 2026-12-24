@@ -1,0 +1,118 @@
+import App.Coop
+import App.Money (number)
+
+-- @Page "/"
+-- @Auth
+index :: Component
+index = do
+  Page.title "My accounts"
+  member <- Auth.isAllowed "coop.member"
+  return $ if member then <MyAccounts /> else
+    <>
+      <TopBar title="Welcome" about="" />
+      <div class="content"><div class="card"><h2 class="card-title">Your request is with the chair</h2><p class="muted">As soon as you are a member, your accounts are here.</p></div></div>
+    </>
+
+movesTable :: [Moved] -> Html
+movesTable moves =
+  <div class="table-wrap"><table>
+    <thead><tr><th>When</th><th>Account</th><th>What</th><th>By</th><th class="num">Amount</th></tr></thead>
+    <tbody>{[ <tr key={m.id}><td>{m.at}</td><td>{m.account}</td><td>{m.what}</td><td>{m.by}</td><td class="num">{formatMoney m.cents}</td></tr> | m <- moves ]}</tbody>
+  </table></div>
+
+myAccounts :: Component
+myAccounts = do
+  first <- mine
+  accounts <- state first
+  amount <- state ""
+  let put to = do
+        accounts =: pay to (number amount)
+        amount =: ""
+      card :: Text -> Int -> Html
+      card name cents = <div class="stat-card"><div class="stat-label">{name}</div><div class="stat-value">{formatMoney cents}</div></div>
+  return
+    <>
+      <TopBar title="My accounts" about="What you have, and what you owe" />
+      <div class="content">
+        <div class="grid grid-4">
+          {card "Savings" accounts.savings}
+          {card "Shares" accounts.shares}
+          {card "Fixed savings" accounts.term}
+          {card "Loans" accounts.loan}
+        </div>
+        <section class="card">
+          <div class="card-header"><h2 class="card-title">From one account to another</h2><span class="badge badge-info">{accounts.points} points</span></div>
+          <form id="pay" onSubmit={put "shares"}>
+            <label class="field"><span>Amount</span><input type="number" min="0.01" step="0.01" value={amount} onInput={\e -> amount =: targetValue e} required /></label>
+            <div class="row-actions">
+              <button type="submit" class="btn btn-primary">Buy shares</button>
+              <button type="button" class="btn" onClick={put "term"}>Into fixed savings</button>
+              <button type="button" class="btn" disabled={accounts.term == 0} onClick={put "savings"}>Back to savings</button>
+            </div>
+          </form>
+          <p class="muted">Cash comes in and goes out at the desk only. A loan is paid back at <a href="/loans">Loans</a>.</p>
+        </section>
+        <section class="card">
+          <div class="card-header"><h2 class="card-title">The last movements</h2><a href="/statement">All of them</a></div>
+          {movesTable accounts.moves}
+        </section>
+      </div>
+    </>
+
+-- @Page "/statement"
+-- @Permission "coop.member"
+statementPage :: Component
+statementPage = do
+  Page.title "Statement"
+  account <- state ""
+  first <- statement "" 0
+  rows <- state first
+  more <- state (length first == 100)
+  let choose name = do
+        account =: name
+        found <- statement name 0
+        rows =: found
+        more =: length found == 100
+      older = do
+        found <- statement account (last rows).id
+        rows %= (++ found)
+        more =: length found == 100
+  return
+    <>
+      <TopBar title="Statement" about="Everything that moved on your accounts" />
+      <div class="content"><section class="card">
+        <div class="card-header">
+          <label class="field"><span>Account</span><select value={account} onChange={\e -> choose (targetValue e)}>
+            <option value="">All</option><option value="savings">Savings</option><option value="shares">Shares</option><option value="term">Fixed savings</option><option value="loan">Loans</option>
+          </select></label>
+          <a class="btn btn-sm" href="/statement.csv" download>For a spreadsheet</a>
+        </div>
+        {movesTable rows}
+        {if more then <button type="button" class="btn btn-sm" onClick={older}>Older ones</button> else mempty}
+      </section></div>
+    </>
+
+-- @Page "/votes"
+-- @Permission "coop.member"
+votes :: Component
+votes = do
+  Page.title "Votes"
+  lead <- Auth.isAllowed "votes.lead"
+  first <- questions
+  asked <- state first
+  return
+    <>
+      <TopBar title="Votes" about="One vote for each member; you may change yours until it is over" />
+      <div class="content">
+        {[ <section key={q.id} class="card question">
+             <div class="card-header"><h2 class="card-title">{q.title}</h2><span class="badge">{if q.open then "open" else "over"}</span></div>
+             <p>{q.yes} yes, {q.no} no{case q.said of { Nothing -> ""; Just True -> ". You said yes."; Just False -> ". You said no." }}</p>
+             {if q.open then
+               <div class="row-actions">
+                 <button type="button" class="btn btn-sm btn-primary" onClick={asked =: vote q.id True}>Yes</button>
+                 <button type="button" class="btn btn-sm" onClick={asked =: vote q.id False}>No</button>
+                 {if lead then <button type="button" class="btn btn-sm btn-danger" onClick={asked =: close q.id}>Close the vote</button> else mempty}
+               </div> else mempty}
+           </section> | q <- asked ]}
+      </div>
+    </>

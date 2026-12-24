@@ -1,0 +1,132 @@
+import App.Loans
+import App.Money (number)
+
+-- @Page "/loans"
+-- @Permission "coop.member"
+loansPage :: Component
+loansPage = do
+  Page.title "Loans"
+  first <- mine
+  own <- state first
+  product <- state (maybe 1 (.id) (listToMaybe first.products))
+  amount <- state ""
+  months <- state "12"
+  purpose <- state ""
+  goods <- state (0 :: Int)
+  comakers <- state ([] :: [Int])
+  price <- state (Nothing :: Maybe Terms)
+  let whole t = fromMaybe 0 (readText t) :: Int
+      chosen = listToMaybe [ p | p <- own.products, p.id == product ]
+      forThings = maybe False (.forGoods) chosen
+      send = do
+        own =: ask LoanForm { product, amount = number amount, months = whole months, purpose, goods = Just goods, comakers }
+        amount =: ""
+        purpose =: ""
+        comakers =: []
+        price =: Nothing
+      estimate = do
+        found <- quote product (number amount) (whole months)
+        price =: Just found
+      toggle i = comakers %= \l -> if i `elem` l then filter (/= i) l else l ++ [i]
+  return
+    <>
+      <TopBar title="Loans" about="At most three times your shares. Somebody else decides, and members answer for each other" />
+      <div class="content">
+        {[ <div key={a.id} class="alert alert-info asked">
+             <p><strong>{a.name}</strong> asks you to answer for a loan of {formatMoney a.cents} over {a.months} months: {a.purpose}</p>
+             <div class="row-actions">
+               <button type="button" class="btn btn-sm btn-primary" onClick={own =: answer a.id True}>I will</button>
+               <button type="button" class="btn btn-sm" onClick={own =: answer a.id False}>No</button>
+             </div>
+           </div> | a <- own.askedOfMe ]}
+        {[ <section key={l.id} class="card loan">
+             <div class="card-header">
+               <div><h2 class="card-title">{l.purpose}</h2><div class="card-sub">{l.product}, {l.at}{maybe "" (". With: " <>) l.comakers}</div></div>
+               <span class="badge">{l.status}</span>
+             </div>
+             <p>{formatMoney l.cents} in {l.months} times {formatMoney l.monthly}. {if l.status == "granted" then "To pay: " <> formatMoney l.owed else ""}</p>
+             {if l.status == "granted" then
+               <form class="row-actions" onSubmit={\e -> do { own =: pay l.id (readText (formValue "sum" e)); resetForm e }}>
+                 <input name="sum" type="number" min="0.01" step="0.01" aria-label="How much" placeholder={formatMoney l.monthly} />
+                 <button type="submit" class="btn btn-sm btn-primary">Pay from my savings</button>
+               </form> else mempty}
+           </section> | l <- own.loans ]}
+        <section class="card"><h2 class="card-title">Ask for a loan</h2><p class="muted">You can ask for {formatMoney own.limit} at most.</p>
+          <form id="ask" onSubmit={send}>
+            <div class="form-grid">
+              <label class="field"><span>Which one</span><select name="product" value={product} onChange={\e -> do { product =: whole (targetValue e); price =: Nothing }}>
+                {[ <option value={p.id}>{p.name}, {p.rate} %{if p.flat then " flat" else ""}</option> | p <- own.products ]}
+              </select></label>
+              <label class="field"><span>Months</span><input name="months" type="number" min="1" max="120" value={months} onInput={\e -> months =: targetValue e} required /></label>
+              {if forThings then
+                <label class="field"><span>What to buy</span><select name="goods" value={goods} onChange={\e -> goods =: whole (targetValue e)}>
+                  <option value="0">Choose</option>
+                  {[ <option value={g.id}>{g.name}, {formatMoney g.forMembers}</option> | g <- own.goods ]}
+                </select></label> else mempty}
+              <label class="field"><span>{if forThings then "Paid at once" else "Amount"}</span><input name="amount" type="number" min="0" step="0.01" value={amount} onInput={\e -> amount =: targetValue e} /></label>
+              <label class="field"><span>For what</span><input name="purpose" maxlength="200" value={purpose} onInput={\e -> purpose =: targetValue e} /></label>
+            </div>
+            {case chosen of
+              Nothing -> mempty
+              Just p -> <p class="muted">{p.about}. {p.monthsFrom} to {p.monthsTo} months, from {formatMoney p.least} to {formatMoney p.most}, a fee of {p.fee} %. Members who answer for it: {p.comakers}.</p>}
+            <div class="row-actions comakers">
+              {[ <label key={o.id}><input type="checkbox" value={o.id} checked={o.id `elem` comakers} onChange={toggle o.id} /> {o.name}</label> | o <- own.others ]}
+            </div>
+            {case price of { Nothing -> mempty; Just q -> <p class="quote">{formatMoney q.monthly} each month, {formatMoney q.total} in all, {formatMoney q.fee} fee.</p> }}
+            <div class="row-actions"><button type="submit" class="btn btn-primary">Ask</button><button type="button" class="btn" onClick={estimate}>What would it cost?</button></div>
+          </form>
+        </section>
+      </div>
+    </>
+
+-- @Page "/requests"
+-- @Permission "loans.decide"
+requestsPage :: Component
+requestsPage = do
+  Page.title "Requests"
+  first <- requests
+  loans <- state first
+  let whatNow :: Request -> Html
+      whatNow l
+        | l.status /= "asked" = <span class="badge">{l.status}</span>
+        | l.own = <span class="muted">Your own</span>
+        | otherwise =
+            <div class="row-actions">
+              <button type="button" class="btn btn-sm btn-primary" onClick={loans =: decide l.id True}>{if l.large then "To the board" else "Grant"}</button>
+              <button type="button" class="btn btn-sm" onClick={loans =: decide l.id False}>Refuse</button>
+            </div>
+  return
+    <>
+      <TopBar title="Requests" about="At most three times the shares, and never one's own. Large ones go on to the board" />
+      <div class="content"><section class="card"><div class="table-wrap"><table>
+        <thead><tr><th>Member</th><th>For what</th><th>Answer for it</th><th class="num">Shares</th><th class="num">Amount</th><th class="num">Monthly</th><th></th></tr></thead>
+        <tbody>
+          {[ <tr key={l.id}>
+               <td>{l.name}</td><td>{l.purpose}<div class="muted">{l.product}, {l.months} months</div></td><td>{l.comakers}</td>
+               <td class="num">{formatMoney l.shares}</td><td class="num">{formatMoney l.cents}</td><td class="num">{formatMoney l.monthly}</td><td>{whatNow l}</td>
+             </tr> | l <- loans ]}
+        </tbody>
+      </table></div></section></div>
+    </>
+
+-- @Page "/terms"
+-- @Permission "loans.terms"
+termsPage :: Component
+termsPage = do
+  Page.title "Terms"
+  first <- allProducts
+  products <- state first
+  return
+    <>
+      <TopBar title="Terms of the loans" about="For what is asked from now on; granted loans stay as they are" />
+      <div class="content">
+        {[ <section key={p.id} class="card"><h2 class="card-title">{p.name}</h2><p class="card-sub">{p.about}</p>
+             <form class="form-grid" onSubmit={\e -> products =: setTerms p.id (number (formValue "rate" e)) (fromMaybe 0 (readText (formValue "most" e))) (fromMaybe 0 (readText (formValue "months" e)))}>
+               <label class="field"><span>Percent a year</span><input name="rate" type="number" min="0.1" max="60" step="0.1" value={p.rate} required /></label>
+               <label class="field"><span>At most</span><input name="most" type="number" min="100" step="1" value={p.most `div` 100} required /></label>
+               <label class="field"><span>Months at most</span><input name="months" type="number" min="1" max="120" value={p.monthsTo} required /></label>
+               <div class="row-actions"><button type="submit" class="btn btn-sm btn-primary">Save</button></div>
+             </form>
+           </section> | p <- products ]}
+      </div>
+    </>

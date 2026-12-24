@@ -23,6 +23,7 @@ const LynHsApp *lyn_hs_app; /* set by the main() of a compiled app; NULL in the 
  * the same time, and one that computes for long stops nobody. From BEGIN to COMMIT the lock stays: the transaction is
  * on the connection that all share. */
 static _Thread_local bool t_in, t_tx;
+static _Thread_local int t_depth; /* transactions in the open one */
 
 static LynVal *A(const LynVal *a, size_t i) { return lyn_arr_get(a, i); }
 static const char *S(const LynVal *a, size_t i) { return lyn_as_str(lyn_arr_get(a, i), ""); }
@@ -129,9 +130,14 @@ static LynVal *answer(const char *op, const LynVal *a, bool *end) {
         else if (IS("db.one")) r = lyn_p(lyn_db_query_one(db, sql, params));
         else if (IS("db.exec")) r = NUM(lyn_db_exec(db, sql, params));
         else if (IS("db.insert")) { int64_t n = lyn_db_exec(db, sql, params); r = NUM(n < 0 ? 0 : lyn_db_last_insert_id(db)); }
-        else if (IS("db.begin")) { if (!lyn_db_begin(db)) { lyn_throw(500, "A transaction can't start in a transaction"); return NULL; } }
-        else if (IS("db.commit")) lyn_db_commit(db);
-        else if (IS("db.rollback")) lyn_db_rollback(db);
+        else if (IS("db.begin")) { /* one in another one is a part of it, that can fail alone */
+            if (t_tx) { lyn_db_exec(db, "SAVEPOINT lyn_part", NULL); t_depth++; }
+            else { t_depth = 0; lyn_db_begin(db); }
+        }
+        else if (IS("db.commit")) { if (t_tx && t_depth > 0) { t_depth--; lyn_db_exec(db, "RELEASE lyn_part", NULL); } else lyn_db_commit(db); }
+        else if (IS("db.rollback")) {
+            if (t_tx && t_depth > 0) { t_depth--; lyn_db_exec(db, "ROLLBACK TO lyn_part", NULL); lyn_db_exec(db, "RELEASE lyn_part", NULL); } else lyn_db_rollback(db);
+        }
         else if (IS("db.try")) { /* the app looks at the error itself */
             int64_t n = lyn_db_exec(db, sql, params);
             r = lyn_p(lyn_obj());

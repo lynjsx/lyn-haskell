@@ -2,7 +2,7 @@
 module Lyn
   ( module Lyn.Server, module Lyn.Browser
   , Wire (..), Text, Generic, Int64, Map, Set, liftIO
-  , when, unless, forM, forM_, void, isJust, isNothing, fromMaybe, mapMaybe, catMaybes, listToMaybe, maybeToList
+  , when, unless, forM, forM_, filterM, void, isJust, isNothing, fromMaybe, mapMaybe, catMaybes, listToMaybe, maybeToList
   , ToHtml (..), ToAttr (..), AttrValue (..), unsafeHtml, showNumber, tshow, readText, thousands, formatMoney, classes, urlEncode
   ) where
 

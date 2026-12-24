@@ -22,7 +22,7 @@ async function withAccounts(name, host) {
 }
 
 // A public demo: DEMO_LOGIN=on shows the password of the accounts, and only then
-for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.example']]) {
+for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.example'], ['coop', 'coop.example']]) {
   const dir = example(name), env = { DEMO_PASSWORD: 'the shown word', LYN_JOBS: 'off', APP_ENV: 'production', APP_KEY: 'zq8f3nVx0LwT7pRk2HsYb5JcEu9GmDa1' };
   await run(['migrate', dir], { env });
   let s = await serve(dir, { env });
@@ -334,6 +334,154 @@ for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.exa
     same([x.all('h1').length, x.errors], [1, []], `roster: ${u} for ${n}`);
     x.close();
   }
+  await s.stop();
+}
+{ // ---- coop ----
+  const s = await withAccounts('coop', 'coop.example');
+  await s.closed(['/', '/statement', '/loans', '/shop', '/raffles', '/votes', '/board', '/team', '/desk', '/petty', '/requests', '/terms', '/members'], [['App.Coop.mine'], ['App.Coop.pay', 'shares', 1], ['App.Coop.statement', '', 0], ['App.Coop.cash', 4, 'in', 1], ['App.Loans.mine'], ['App.Loans.ask', {}], ['App.Loans.answer', 2, true], ['App.Loans.pay', 1, 1], ['App.Loans.decide', 2, true], ['App.Loans.vote', 4, true], ['App.Loans.setTerms', 1, 1, 1000, 12], ['App.Shop.goods'], ['App.Shop.buy', 5, 1], ['App.Shop.finish', 2, true], ['App.Shop.drawTickets', 1, 1], ['App.Shop.draw', 1], ['App.Office.petty'], ['App.Office.pettyOut', {}], ['App.Office.pettyIn', 1], ['App.Office.motions'], ['App.Office.propose', 'a', 'b'], ['App.Office.vote', 1, true], ['App.Office.staff'], ['App.Office.setSalary', 2, 1], ['App.Coop.members'], ['App.Coop.waiting'], ['App.Coop.vote', 1, true]]);
+  const maya = await s.as('maya'), omar = await s.as('omar'), lina = await s.as('lina'), carla = await s.as('carla'), nico = await s.as('nico'), ben = await s.as('ben'), dina = await s.as('dina'), ramon = await s.as('ramon');
+  const why = async (cookie, fn, ...args) => (await rpc(s, fn, args, { cookie })).json.error, account = async c => { const m = await s.say(c, 'App.Coop.mine'); return [m.savings, m.shares, m.loan]; };
+  same([await s.say(carla, 'App.Coop.cash', 4, 'in', 100), await s.say(maya, 'App.Coop.cash', 4, 'in', 100), await s.say(carla, 'App.Coop.members'), await s.say(carla, 'App.Loans.decide', 2, true), await s.say(omar, 'App.Loans.decide', 2, true), await s.say(carla, 'App.Coop.admit', 6), await s.say(carla, 'App.Coop.close', 1)], [403, 403, 403, 403, 403, 403, 403], 'coop: who may what');
+  same([(await ask(s, '/desk', { cookie: carla })).status, (await ask(s, '/requests', { cookie: omar })).status, (await ask(s, '/members', { cookie: lina })).status], [403, 403, 403], 'coop: and see what');
+  same([await why(omar, 'App.Coop.cash', 2, 'in', 100), await why(lina, 'App.Loans.decide', 3, true)], ['Not for yourself. Ask a colleague.', 'Not your own loan. Ask a colleague.'], 'coop: nobody serves himself');
+  same([await s.say(nico, 'App.Coop.mine'), await s.say(nico, 'App.Coop.vote', 1, true), (await ask(s, '/', { cookie: nico })).text.includes('Your request is with the chair')], [403, 403, true], 'coop: who waits is no member');
+  const bad = [];
+  for (const x of [0, -5, 0.001, 1.234, 1e300, 100001]) bad.push(await why(carla, 'App.Coop.pay', 'shares', x));
+  same([...new Set(bad)], ['An amount from 0.01 to 100,000, please.'], 'coop: what is no amount');
+  same([await why(carla, 'App.Coop.pay', 'shares', 640.51), await why(carla, 'App.Coop.pay', 'savings', 1), await why(carla, 'App.Coop.pay', 'moon', 1), await why(omar, 'App.Coop.cash', 4, 'out', 640.51), await why(omar, 'App.Coop.cash', 6, 'in', 1), await why(carla, 'App.Loans.ask', { product: 4, amount: 100, months: 6, purpose: 'More', comakers: [5] })],
+    ["There isn't that much in your savings.", "There isn't that much in your fixed savings.", 'To what?', "There isn't that much.", 'There is no such member.', 'You have asked already.'], 'coop: more than there is');
+  same(await account(carla), [64050, 80000, 0], 'coop: and nothing moved');
+  same([(await s.say(lina, 'App.Loans.decide', 2, true)).find(l => l.id === 2).status, await account(carla), await s.say(lina, 'App.Loans.decide', 2, true)], ['granted', [183450, 80000, 122616], 404], 'coop: a loan is granted once');
+  const p = await open(s, '/', { jar: s.jar(carla) });
+  await p.type('#pay input', '0.29');
+  await p.submit('#pay');
+  await p.idle(50);
+  same(p.all('.stat-value').map(e => e.textContent), ['1,834.21', '800.29', '0.00', '1,226.16'], 'coop: shares');
+  await p.type('#pay input', '34.21');
+  await p.click(p.all('#pay button')[1]);
+  await p.idle(50);
+  await p.type('#pay input', '4.21');
+  await p.click(p.all('#pay button')[2]);
+  await p.idle(50);
+  same([p.all('.stat-value').map(e => e.textContent), p.errors], [['1,804.21', '800.29', '30.00', '1,226.16'], []], 'coop: fixed savings, and back');
+  p.close();
+  const o = await open(s, '/loans', { jar: s.jar(carla) });
+  same([o.all('.asked').length === 0, o.text('.loan .badge')], [true, 'granted'], 'coop: the own loan');
+  await o.submit('.loan form');
+  await o.idle(50);
+  check(o.text('.loan').includes('To pay: 1,123.98'), 'coop: an instalment', o.text('.loan'));
+  await o.type('.loan input', '1123.99');
+  await o.submit('.loan form');
+  await o.idle(50);
+  same([await account(carla), await why(carla, 'App.Loans.pay', 2, 1123.99), await why(maya, 'App.Loans.pay', 2, 1)], [[170203, 80029, 112398], "That's more than you owe.", 'You have no such loan.'], 'coop: not more than is owed, and only the own');
+  o.errors.length = 0;
+  o.close();
+  same([await s.say(omar, 'App.Coop.cash', 4, 'in', 500).then(() => 1), await s.say(carla, 'App.Loans.pay', 2, 1123.98).then(m => m.loans[0].status), await account(carla)], [1, 'paid', [107805, 80029, 0]], 'coop: paid back');
+  // ---- asking, answering for it, and the board
+  const form = { product: 2, amount: 1000, months: 6, purpose: 'Books', comakers: [5] }, wrong = [];
+  for (const x of [{ amount: 3000 }, { amount: 10 }, { months: 2 }, { months: 13 }, { purpose: ' ' }, { comakers: [] }, { comakers: [4] }, { comakers: [6] }, { comakers: [5, 1] }, { product: 99 }, { product: 3 }]) wrong.push(await why(carla, 'App.Loans.ask', { ...form, ...x }));
+  same(wrong, ['A loan is at most three times your shares.', 'This loan is for 50.00 to 30,000.00.', 'For 3 to 12 months, please.', 'For 3 to 12 months, please.', 'What is it for?', ...Array(4).fill('One other member has to answer for it.'), 'There is no such loan.', 'What would you like to buy?'], 'coop: what cannot be asked for');
+  same(await s.say(carla, 'App.Loans.quote', 2, 1000, 6), { monthly: 17167, total: 103002, fee: 1000, interest: 3002 }, 'coop: what a flat rate costs');
+  same(await s.say(carla, 'App.Loans.quote', 1, 1000, 12), { monthly: 8885, total: 106620, fee: 2000, interest: 6620 }, 'coop: and a rate on what is left');
+  const q = await open(s, '/loans', { jar: s.jar(carla) });
+  await q.type('select[name=product]', '2');
+  await q.type('input[name=amount]', '1000');
+  await q.type('input[name=months]', '6');
+  await q.click(q.all('#ask button')[1]);
+  await q.idle(50);
+  same(q.text('.quote'), '171.67 each month, 1,030.02 in all, 10.00 fee.', 'coop: asked for the price');
+  await q.type('input[name=purpose]', 'Books');
+  await q.click(q.all('.comakers input').find(i => i.value === '5'));
+  await q.submit('#ask');
+  await q.idle(50);
+  same([q.all('.loan').length, q.text('.loan .badge'), q.text('.loan .card-sub').includes('Ben Aquino (asked)'), q.errors], [2, 'comakers', true, []], 'coop: a loan is asked for');
+  q.close();
+  const id = (await s.say(carla, 'App.Loans.mine')).loans[0].id;
+  same([await why(lina, 'App.Loans.decide', id, true), await s.say(maya, 'App.Loans.answer', id, true), (await s.say(ben, 'App.Loans.answer', id, false)).askedOfMe.length, (await s.say(carla, 'App.Loans.mine')).loans[0].status], ['This is decided already.', 404, 0, 'refused'], 'coop: who does not want to answer for it');
+  same([(await s.say(ben, 'App.Loans.mine')).limit, await s.say(omar, 'App.Loans.vote', 4, true), await s.say(lina, 'App.Office.vote', 1, true)], [90000 - 46350, 403, 403], 'coop: the board votes');
+  const before = await account(omar);
+  same([(await s.say(maya, 'App.Loans.vote', 4, true)).length, await s.say(dina, 'App.Loans.vote', 4, true)], [0, 404], 'coop: more than half is enough');
+  same((await account(omar)).map((x, i) => x - before[i]), [6000000 - 120000, 0, 6778584], 'coop: and then it is granted');
+  // ---- the shop, the raffles
+  same([await why(carla, 'App.Shop.buy', 1, 1), await why(carla, 'App.Shop.buy', 7, 0), await why(maya, 'App.Shop.buy', 7, 4), await why(maya, 'App.Shop.buy', 99, 1)], ["There isn't that much in your savings.", 'One to twenty, please.', "There aren't that many left.", 'There is no such thing.'], 'coop: what cannot be bought');
+  same((await s.say(carla, 'App.Shop.goods')).map(g => g.stock).sort(), [10, 18, 3, 42, 65, 7, 8].sort(), 'coop: and nothing is gone');
+  const h = await open(s, '/shop', { jar: s.jar(maya) });
+  await h.type('input[type=search]', 'RICE');
+  same(h.all('.goods').length, 1, 'coop: found in the shop');
+  h.window.confirm = () => true;
+  await h.click('.goods button');
+  await h.idle(50);
+  same([h.text('.order .badge'), h.text('.goods .row-actions').includes('64 left'), await account(maya).then(a => a[0]), (await s.say(maya, 'App.Coop.mine')).points, h.errors], ['ordered', true, 480000 - 148000, 14, []], 'coop: bought');
+  h.close();
+  const order = (await s.say(maya, 'App.Shop.orders'))[0].id;
+  same([(await s.say(carla, 'App.Shop.orders')).every(x => x.own), await s.say(maya, 'App.Shop.finish', order, false), (await s.say(omar, 'App.Shop.finish', order, false)).some(x => x.id === order), await s.say(omar, 'App.Shop.finish', order, false), await account(maya).then(a => a[0]), (await s.say(maya, 'App.Coop.mine')).points], [true, 403, false, 404, 480000, 0], 'coop: an order comes back once');
+  const asked = await s.say(maya, 'App.Loans.ask', { product: 3, goods: 4, amount: 1000, months: 6, comakers: [4], purpose: '' });
+  same([asked.loans[0].cents, asked.loans[0].purpose], [149000, 'Fan'], 'coop: in instalments, at the price of the shop');
+  await s.say(carla, 'App.Loans.answer', asked.loans[0].id, true);
+  same([(await s.say(lina, 'App.Loans.decide', asked.loans[0].id, true)).find(l => l.id === asked.loans[0].id).status, await account(maya), (await s.say(maya, 'App.Shop.orders'))[0].thing, await why(omar, 'App.Shop.finish', (await s.say(maya, 'App.Shop.orders'))[0].id, false)], ['granted', [380000, 250000, asked.loans[0].total], 'Fan', 'It is paid by a loan: talk to the loan officer.'], 'coop: no cash, but the goods');
+  same([await why(maya, 'App.Shop.draw', 1), await s.say(carla, 'App.Shop.draw', 2), await why(carla, 'App.Shop.drawTickets', 2, 4), await why(carla, 'App.Shop.drawTickets', 1, 11)], ['You have a ticket yourself. Somebody else has to draw.', 403, 'There are 3 tickets left.', 'One to ten tickets, please.'], 'coop: raffles are fair');
+  same([(await s.say(carla, 'App.Shop.drawTickets', 2, 2)).find(r => r.id === 2).mine, await account(carla).then(a => a[0])], ['1, 3, 4', 97805], 'coop: tickets');
+  const w = await open(s, '/raffles', { jar: s.jar(maya) });
+  w.window.confirm = () => true;
+  await w.click(w.all('.raffle')[1].querySelectorAll('button')[1]);
+  await w.idle(50);
+  same([/^Ticket [1-4]: (Carla Diaz|Ben Aquino)$/.test(w.text('.winner')), await why(maya, 'App.Shop.draw', 2), await why(carla, 'App.Shop.drawTickets', 2, 1), w.errors], [true, 'It is over, or nobody has a ticket.', 'This raffle is over.', []], 'coop: a winner, once');
+  w.close();
+  // ---- the office
+  same([await s.say(carla, 'App.Office.petty'), (await s.say(dina, 'App.Office.petty')).cents, await why(omar, 'App.Office.pettyOut', { amount: 2075.01, kind: 'Office', payee: 'x', purpose: 'y' }), await s.say(omar, 'App.Office.pettyIn', 5), await s.say(dina, 'App.Office.pettyOut', {})], [403, 207500, "There isn't that much in the box.", 403, 403], 'coop: the petty cash');
+  const f = await open(s, '/petty', { jar: s.jar(omar) });
+  for (const [n, v] of [['amount', '75.00'], ['payee', 'A taxi'], ['purpose', 'To the bank']]) await f.type(`#voucher input[name=${n}]`, v);
+  await f.submit('#voucher');
+  await f.idle(50);
+  same([f.text('.stat-value'), f.all('tbody tr')[0].textContent.includes('A taxi'), f.all('#fill').length, f.errors], ['2,000.00', true, 0, []], 'coop: a voucher');
+  f.close();
+  const u = await open(s, '/board', { jar: s.jar(dina) });
+  await u.type('#propose input', 'A bench');
+  await u.type('#propose textarea', 'In front of the shop');
+  await u.submit('#propose');
+  await u.idle(50);
+  same([u.text('.motion .card-title'), await why(maya, 'App.Office.propose', ' ', 'x'), (await s.say(maya, 'App.Office.vote', 1, false)).find(m => m.id === 1).status, (await s.say(ramon, 'App.Office.vote', 1, true)).find(m => m.id === 1).status, await why(maya, 'App.Office.vote', 1, true), u.errors], ['A bench', 'A title, please.', 'open', 'accepted', 'This is decided already.', []], 'coop: motions');
+  u.close();
+  // ---- what is private stays so, in the page too
+  const pay = async c => (await s.say(c, 'App.Office.staff')).map(x => x.salary);
+  same([await pay(carla), await pay(omar), await pay(maya), await s.say(omar, 'App.Office.setSalary', 3, 1), (await ask(s, '/team', { cookie: carla })).text.includes('29500')], [[null, null], [null, 2950000], [3800000, 2950000], 403, false], 'coop: what people earn');
+  same([(await s.say(maya, 'App.Office.setSalary', 2, 30000)).find(x => x.id === 2).salary, await why(maya, 'App.Office.setSalary', 1, 5)], [3000000, 'Not for yourself.'], 'coop: and who changes it');
+  const mine = await s.say(carla, 'App.Coop.statement', '', 0), csv = await ask(s, '/statement.csv', { cookie: carla });
+  same([mine.length > 10, (await s.say(carla, 'App.Coop.statement', 'term', 0)).length, (await s.say(carla, 'App.Coop.statement', '', mine.at(-1).id)).length, csv.text.trim().split('\n').length, /text\/csv/.test(csv.headers['content-type']), (await ask(s, '/statement.csv')).status], [true, 2, 0, mine.length + 1, true, 401], 'coop: the statement');
+  same([await s.say(lina, 'App.Loans.setTerms', 1, 5, 1000, 12), await why(maya, 'App.Loans.setTerms', 1, 61, 1000, 12), await why(maya, 'App.Loans.setTerms', 1, 5, 1000, 2), (await s.say(maya, 'App.Loans.setTerms', 1, 5.5, 20000, 12))[0].rate], [403, 'A rate from 0 to 60 percent, please.', "That's less than the least of this loan.", 5.5], 'coop: the terms');
+  for (const u of ['/', '/statement', '/loans', '/shop', '/raffles', '/votes', '/board', '/team', '/requests', '/desk', '/petty', '/terms', '/members']) for (const [n, c] of Object.entries({ maya, omar, lina, carla, dina })) {
+    if ((await ask(s, u, { cookie: c })).status === 403) continue;
+    const x = await open(s, u, { jar: s.jar(c) });
+    same([x.all('h1').length, x.errors], [1, []], `coop: ${u} for ${n}`);
+    x.close();
+  }
+  const d = await open(s, '/desk', { jar: s.jar(omar) });
+  check(!d.all('option').some(o => o.textContent === 'Omar Reyes'), 'coop: the cashier is not in the own list');
+  await d.type('select', '5');
+  await d.type('input', '12.50');
+  await d.submit('form');
+  await d.idle(50);
+  same([d.all('tbody tr').find(r => r.textContent.includes('Ben')).textContent, d.errors], ['Ben Aquino222.50', []], 'coop: cash comes in');
+  d.close();
+  const v = await open(s, '/votes', { jar: s.jar(maya) });
+  await v.click(v.all('.question')[0].querySelectorAll('button')[0]);
+  await v.click(v.all('.question')[0].querySelectorAll('button')[1]);
+  await v.idle(50);
+  same(v.all('.question')[0].querySelector('p').textContent, '1 yes, 2 no. You said no.', 'coop: one vote, changed');
+  await v.click(v.all('.question')[0].querySelectorAll('button')[2]);
+  await v.idle(50);
+  same([v.all('.question').length, await why(carla, 'App.Coop.vote', 1, true), v.errors], [2, 'This vote is over.', []], 'coop: a vote is closed');
+  v.close();
+  const l = await open(s, '/login');
+  await l.click(l.all('button')[1]);
+  await l.type('input[name=name]', 'Pia Lopez');
+  await l.type('input[type=email]', 'Pia@coop.example ');
+  await l.type('input[type=password]', 'only for this test');
+  await l.submit('form');
+  await l.idle(50);
+  l.close();
+  same([(await s.say(maya, 'App.Coop.waiting')).map(w => w.name), await why('', 'App.Accounts.apply', 'Eve', 'maya@coop.example', 'only for this test'), await why('', 'App.Accounts.apply', 'Eve', 'eve@coop.example', 'short')], [['Nico Ramos', 'Pia Lopez'], 'This address is taken.', 'The password needs 10 characters or more.'], 'coop: a request');
+  same([(await s.say(maya, 'App.Coop.admit', 6)).length, await account(nico)], [1, [0, 0, 0]], 'coop: admitted');
   await s.stop();
 }
 done('demos');

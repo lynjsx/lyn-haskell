@@ -1,0 +1,37 @@
+import App.Accounts
+
+layout :: Html -> Component
+layout children = do
+  Page.stylesheet "/style.css"
+  who <- Auth.user
+  case who of
+    Nothing -> return <main class="auth-page">{children}</main>
+    Just user -> do
+      path <- (.path) <$> Http.request
+      links <- filterM (\(_, _, permission) -> Auth.isAllowed permission) pages
+      return
+        <div class="layout">
+          <aside class="sidebar">
+            <div class="brand"><span class="brand-mark">CO</span><div><div class="brand-title">Coop</div><div class="brand-sub">An example of Lyn Haskell</div></div></div>
+            <nav class="nav-list">
+              {[ <a href={to} class={if path == to then "nav-link active" else "nav-link"}>{name}</a> | (to, name, _) <- links ]}
+            </nav>
+            <div class="sidebar-footer"><div class="user-chip"><div class="user-chip-name">{user.name}</div><div class="user-chip-role">{user.role}</div></div><SignOutButton /></div>
+          </aside>
+          <main class="main-col">{children}</main>
+        </div>
+
+-- Each page, its name, and who gets the link to it
+pages :: [(Text, Text, Text)]
+pages =
+  [ ("/", "My accounts", "coop.member"), ("/statement", "Statement", "coop.member"), ("/loans", "Loans", "coop.member"), ("/shop", "Shop", "coop.member")
+  , ("/raffles", "Raffles", "coop.member"), ("/votes", "Votes", "coop.member"), ("/board", "Board", "coop.member"), ("/team", "Who works here", "coop.member")
+  , ("/desk", "Cash desk", "cash.desk"), ("/petty", "Petty cash", "petty.see|petty.run"), ("/requests", "Requests", "loans.decide")
+  , ("/terms", "Terms of loans", "loans.terms"), ("/members", "New members", "members.admit") ]
+
+signOutButton :: Component
+signOutButton = return <button type="button" class="btn btn-sm" onClick={do { signOut; navigate "/login"; reload }}>Sign out</button>
+
+-- @NotFound
+notFound :: Component
+notFound = return <div class="content"><h1>There is no such page</h1><p><a href="/">To the accounts</a></p></div>

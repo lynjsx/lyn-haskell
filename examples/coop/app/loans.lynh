@@ -1,0 +1,216 @@
+module App.Loans where
+
+import App.Accounts (me)
+import App.Money
+
+data Product = Product { id :: Int, name, about :: Text, rate :: Double, flat :: Bool, fee :: Double, least, most, monthsFrom, monthsTo, comakers, boardAbove :: Int, forGoods :: Bool } deriving (Show, Eq)
+data Thing = Thing { id :: Int, name :: Text, forMembers :: Int } deriving (Show, Eq)
+data Named = Named { id :: Int, name :: Text } deriving (Show, Eq)
+data Loan = Loan { id, cents, months, monthly, total :: Int, purpose, status, at, product :: Text, owed :: Int, comakers :: Maybe Text } deriving (Show, Eq)
+data Asked = Asked { id, cents, months :: Int, purpose, name :: Text } deriving (Show, Eq)
+data Mine = Mine { products :: [Product], goods :: [Thing], others :: [Named], limit :: Int, loans :: [Loan], askedOfMe :: [Asked] } deriving (Show, Eq)
+
+-- What a loan costs: each month, in all, and the fee that is kept from what is paid out. All in cents.
+data Terms = Terms { monthly, total, fee, interest :: Int } deriving (Show, Eq)
+
+termsOf :: Product -> Int -> Int -> Terms
+termsOf product cents months = Terms { monthly, total, fee = rounded (p * product.fee / 100), interest = total - cents }
+  where
+    p = fromIntegral cents :: Double
+    n = fromIntegral months
+    rounded x = floor (x + 0.5) :: Int
+    r = product.rate / 1200
+    f = (1 + r) ^ months
+    monthly = rounded (if product.flat then (p + p * product.rate / 100 * n / 12) / n else p * r * f / (f - 1))
+    total = monthly * months
+
+allProducts :: Server [Product]
+allProducts = Db.query "SELECT * FROM loan_products ORDER BY id" []
+
+productOf :: Int -> Server Product
+productOf i = Db.one "SELECT * FROM loan_products WHERE id = ?" [Db.p i] >>= maybe (fail' 404 "There is no such loan.") pure
+
+-- One's own loans, what is asked of one for others, and what one could ask for
+-- @Rpc
+-- @Permission "coop.member"
+mine :: Server Mine
+mine = do
+  user <- me
+  products <- allProducts
+  goods <- Db.query "SELECT id, name, for_members FROM goods WHERE by_loan AND stock > 0 ORDER BY id" []
+  others <- Db.query "SELECT id, name FROM users WHERE id <> ? AND role <> 'pending' ORDER BY name" [Db.p user]
+  shares <- balance user "shares"
+  debt <- balance user "loan"
+  loans <- Db.query "SELECT l.id, l.cents, l.months, l.monthly, l.total, l.purpose, l.status, l.at, p.name AS product, (SELECT COALESCE(SUM(cents), 0) FROM moves WHERE loan_id = l.id AND account = 'loan') AS owed, (SELECT group_concat(u.name || CASE WHEN c.answer IS NULL THEN ' (asked)' WHEN c.answer THEN '' ELSE ' (no)' END, ', ') FROM comakers c JOIN users u ON u.id = c.user_id WHERE c.loan_id = l.id) AS comakers FROM loans l JOIN loan_products p ON p.id = l.product_id WHERE l.user_id = ? ORDER BY l.id DESC" [Db.p user]
+  askedOfMe <- Db.query "SELECT l.id, l.cents, l.months, l.purpose, u.name FROM comakers c JOIN loans l ON l.id = c.loan_id JOIN users u ON u.id = l.user_id WHERE c.user_id = ? AND c.answer IS NULL AND l.status = 'comakers' ORDER BY l.id" [Db.p user]
+  pure Mine { products, goods, others, limit = 3 * shares - debt, loans, askedOfMe }
+
+-- What it would cost, before one asks
+-- @Rpc
+-- @Permission "coop.member"
+quote :: Int -> Double -> Int -> Server Terms
+quote i given months = do
+  product <- productOf i
+  c <- amountOf given
+  when (months < 1 || months > 120) $ fail' 422 "How many months?"
+  pure (termsOf product c months)
+
+-- For goods the amount is what is paid at once
+data LoanForm = LoanForm { product :: Int, amount :: Double, months :: Int, purpose :: Text, goods :: Maybe Int, comakers :: [Int] } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "coop.member"
+-- @RateLimit 20 60
+ask :: LoanForm -> Server Mine
+ask form = do
+  user <- me
+  product <- productOf form.product
+  thing <- if not product.forGoods then pure Nothing else
+    Db.one "SELECT id, name, for_members FROM goods WHERE id = ? AND by_loan AND stock > 0" [Db.p form.goods] >>= maybe (fail' 422 "What would you like to buy?") (pure . Just)
+  -- A refrigerator costs what it costs: only what is paid at once is the member's to say
+  c <- case thing :: Maybe Thing of
+    Just t | form.amount == 0 -> pure t.forMembers
+           | otherwise -> (t.forMembers -) <$> amountOf form.amount
+    Nothing -> amountOf form.amount
+  when (c < product.least || c > product.most) $ fail' 422 ("This loan is for " <> formatMoney product.least <> " to " <> formatMoney product.most <> ".")
+  when (form.months < product.monthsFrom || form.months > product.monthsTo) $ fail' 422 ("For " <> tshow product.monthsFrom <> " to " <> tshow product.monthsTo <> " months, please.")
+  purpose <- maybe (textOf form.purpose 200 "What is it for?") (pure . (.name)) thing
+  shares <- balance user "shares"
+  debt <- balance user "loan"
+  when (c + debt > 3 * shares) $ fail' 422 "A loan is at most three times your shares."
+  open <- has "SELECT 1 FROM loans WHERE user_id = ? AND status IN ('comakers', 'asked', 'board')" [Db.p user]
+  when open $ fail' 422 "You have asked already."
+  chosen <- Db.query "SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?)) AND id <> ? AND role <> 'pending'" [Db.p (tshow form.comakers), Db.p user] :: Server [Named]
+  when (length chosen /= product.comakers) $ fail' 422 (if product.comakers == 1 then "One other member has to answer for it." else tshow product.comakers <> " other members have to answer for it.")
+  let t = termsOf product c form.months
+      status = if product.comakers == 0 then "asked" else "comakers" :: Text
+  Db.transaction $ do
+    i <- Db.insert "INSERT INTO loans (user_id, product_id, goods_id, cents, months, monthly, total, fee, purpose, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)" [Db.p user, Db.p product.id, Db.p (fmap (.id) thing), Db.p c, Db.p form.months, Db.p t.monthly, Db.p t.total, Db.p t.fee, Db.p purpose, Db.p status]
+    forM_ chosen $ \who -> Db.exec "INSERT INTO comakers (loan_id, user_id) VALUES (?, ?)" [Db.p i, Db.p who.id]
+  mine
+
+-- Do I answer for this loan of somebody else?
+-- @Rpc
+-- @Permission "coop.member"
+answer :: Int -> Bool -> Server Mine
+answer i yes = do
+  user <- me
+  n <- Db.exec "UPDATE comakers SET answer = ? WHERE loan_id = ? AND user_id = ? AND answer IS NULL AND (SELECT status FROM loans WHERE id = loan_id) = 'comakers'" [Db.p yes, Db.p i, Db.p user]
+  when (n == 0) $ fail' 404 "Nobody asks you for this."
+  _ <- if yes
+    then Db.exec "UPDATE loans SET status = 'asked' WHERE id = ?1 AND status = 'comakers' AND NOT EXISTS (SELECT 1 FROM comakers WHERE loan_id = ?1 AND answer IS NOT 1)" [Db.p i]
+    else Db.exec "UPDATE loans SET status = 'refused' WHERE id = ? AND status = 'comakers'" [Db.p i]
+  mine
+
+data Owed = Owed { id, monthly, owed :: Int, purpose :: Text }
+
+-- From one's savings: an instalment, or what one likes. Never more than is owed
+-- @Rpc
+-- @Permission "coop.member"
+pay :: Int -> Maybe Double -> Server Mine
+pay i given = do
+  user <- me
+  loan <- Db.one "SELECT id, monthly, purpose, (SELECT COALESCE(SUM(cents), 0) FROM moves WHERE loan_id = loans.id AND account = 'loan') AS owed FROM loans WHERE id = ? AND user_id = ? AND status = 'granted'" [Db.p i, Db.p user] >>= maybe (fail' 404 "You have no such loan.") pure
+  c <- maybe (pure (min loan.monthly (loan :: Owed).owed)) amountOf given
+  when (c > loan.owed) $ fail' 422 "That's more than you owe."
+  enough user "savings" c "There isn't that much in your savings."
+  Db.transaction $ do
+    transfer user (Just loan.id) (Move "savings" (negate c) ("For the loan: " <> loan.purpose)) (Move "loan" (negate c) "Paid back")
+    when (c == loan.owed) $ void $ Db.exec "UPDATE loans SET status = 'paid' WHERE id = ?" [Db.p loan.id]
+  mine
+
+-- ---- Who decides ----
+
+data Request = Request { id, cents, months, monthly :: Int, purpose, status, at, name, product :: Text, large :: Bool, shares :: Int, comakers :: Maybe Text, own :: Bool } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "loans.decide" label="Decide about loans" group="Coop"
+requests :: Server [Request]
+requests = do
+  user <- me
+  Db.query "SELECT l.id, l.cents, l.months, l.monthly, l.purpose, l.status, l.at, u.name, p.name AS product, l.cents > p.board_above AS large, (SELECT COALESCE(SUM(cents), 0) FROM moves WHERE user_id = l.user_id AND account = 'shares') AS shares, (SELECT group_concat(name, ', ') FROM users WHERE id IN (SELECT user_id FROM comakers WHERE loan_id = l.id)) AS comakers, l.user_id = ? AS own FROM loans l JOIN users u ON u.id = l.user_id JOIN loan_products p ON p.id = l.product_id ORDER BY l.status <> 'asked', l.id DESC LIMIT 50" [Db.p user]
+
+data Open = Open { id, userId, cents, total, fee :: Int, goodsId :: Maybe Int, purpose :: Text, large :: Bool }
+
+openLoan :: Int -> Text -> Server Open
+openLoan i status = Db.one "SELECT l.*, l.cents > p.board_above AS large FROM loans l JOIN loan_products p ON p.id = l.product_id WHERE l.id = ? AND l.status = ?" [Db.p i, Db.p status] >>= maybe (fail' 404 "This is decided already.") pure
+
+-- A loan is granted: the member owes it with the interest, and gets it without the fee. Goods come from the shop instead of money
+grant :: Open -> Server ()
+grant loan = do
+  by <- me
+  let what = "Loan: " <> loan.purpose
+      soldOut = fail' 422 "It is sold out, or what has to be paid at once isn't in the savings."
+  Db.transaction $ do
+    n <- Db.exec "UPDATE loans SET status = 'granted', decided_by = ? WHERE id = ? AND status IN ('asked', 'board')" [Db.p by, Db.p loan.id]
+    when (n /= 1) $ fail' 404 "This is decided already."
+    case loan.goodsId of
+      Nothing -> transfer loan.userId (Just loan.id) (Move "loan" loan.total what) (Move "savings" (loan.cents - loan.fee) what)
+      Just goods -> do
+        price <- Db.value "SELECT for_members FROM goods WHERE id = ?" [Db.p goods]
+        there <- balance loan.userId "savings"
+        let down = price - loan.cents
+        when (down > there) soldOut
+        taken <- Db.exec "UPDATE goods SET stock = stock - 1 WHERE id = ? AND stock > 0" [Db.p goods]
+        when (taken /= 1) soldOut
+        moveFor loan.userId (Just loan.id) (Move "loan" loan.total what)
+        when (down > 0) $ move loan.userId (Move "savings" (negate down) ("Paid at once: " <> loan.purpose))
+        void $ Db.insert "INSERT INTO orders (user_id, goods_id, qty, cents, loan_id) VALUES (?, ?, 1, ?, ?)" [Db.p loan.userId, Db.p goods, Db.p price, Db.p loan.id]
+  note ("Granted a loan of " <> formatMoney loan.cents <> " (nr. " <> tshow loan.id <> ")")
+
+-- The loan officer: yes, no, or on to the board when it is a large one
+-- @Rpc
+-- @Permission "loans.decide"
+decide :: Int -> Bool -> Server [Request]
+decide i yes = do
+  user <- me
+  loan <- openLoan i "asked"
+  when (loan.userId == user) $ fail' 403 "Not your own loan. Ask a colleague."
+  if not yes then void $ Db.exec "UPDATE loans SET status = 'refused', decided_by = ? WHERE id = ? AND status = 'asked'" [Db.p user, Db.p i] else do
+    debt <- balance loan.userId "loan"
+    shares <- balance loan.userId "shares"
+    when (loan.cents + debt > 3 * shares) $ fail' 422 "That's more than three times the shares."
+    if loan.large then void $ Db.exec "UPDATE loans SET status = 'board' WHERE id = ? AND status = 'asked'" [Db.p i] else grant loan
+  requests
+
+-- How many votes of the board it takes
+majority :: Server Int
+majority = do
+  n <- Db.value "SELECT COUNT(*) FROM users WHERE role IN ('chair', 'director')" []
+  pure (n `div` 2 + 1)
+
+data ForBoard = ForBoard { id, cents, months, monthly :: Int, purpose, name, product :: Text, own :: Bool, yes, no :: Int, said :: Maybe Bool } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "board.vote" label="Vote in the board" group="Coop"
+forBoard :: Server [ForBoard]
+forBoard = do
+  user <- me
+  Db.query "SELECT l.id, l.cents, l.months, l.monthly, l.purpose, u.name, p.name AS product, l.user_id = ?1 AS own, (SELECT COUNT(*) FROM loan_votes WHERE loan_id = l.id AND yes) AS yes, (SELECT COUNT(*) FROM loan_votes WHERE loan_id = l.id AND NOT yes) AS no, (SELECT yes FROM loan_votes WHERE loan_id = l.id AND user_id = ?1) AS said FROM loans l JOIN users u ON u.id = l.user_id JOIN loan_products p ON p.id = l.product_id WHERE l.status = 'board' ORDER BY l.id" [Db.p user]
+
+-- @Rpc
+-- @Permission "board.vote"
+vote :: Int -> Bool -> Server [ForBoard]
+vote i answer' = do
+  user <- me
+  loan <- openLoan i "board"
+  when (loan.userId == user) $ fail' 403 "Not about your own loan."
+  _ <- Db.exec "INSERT INTO loan_votes VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET yes = excluded.yes" [Db.p i, Db.p user, Db.p answer']
+  votes <- Db.value "SELECT COUNT(*) FROM loan_votes WHERE loan_id = ? AND yes = ?" [Db.p i, Db.p answer']
+  needed <- majority
+  when (votes >= needed) $
+    if answer' then grant loan else void $ Db.exec "UPDATE loans SET status = 'refused', decided_by = ? WHERE id = ?" [Db.p user, Db.p i]
+  forBoard
+
+-- The terms of a loan, for those that are asked for from now on
+-- @Rpc
+-- @Permission "loans.terms" label="Change the terms of loans" group="Coop"
+setTerms :: Int -> Double -> Int -> Int -> Server [Product]
+setTerms i rate most months = do
+  _ <- productOf i
+  unless (rate > 0 && rate <= 60) $ fail' 422 "A rate from 0 to 60 percent, please."
+  when (most < 100 || most > 1000000 || months < 1 || months > 120) $ fail' 422 "At most how much, and for how long?"
+  n <- Db.exec "UPDATE loan_products SET rate = ?1, most = ?2, months_to = ?3 WHERE id = ?4 AND least <= ?2 AND months_from <= ?3" [Db.p rate, Db.p (most * 100), Db.p months, Db.p i]
+  when (n == 0) $ fail' 422 "That's less than the least of this loan."
+  note ("New terms for loan type " <> tshow i)
+  allProducts

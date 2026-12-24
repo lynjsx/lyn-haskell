@@ -49,7 +49,7 @@ index = do
 | `Db.exec sql values` | how many rows were changed |
 | `Db.insert sql values` | the id of the new row |
 | `Db.tryExec sql values` | the same as `Db.exec`, but `Left text` when SQLite refuses it, such as a name that is there already |
-| `Db.transaction work` | all or nothing: when the work ends with an error, nothing stays |
+| `Db.transaction work` | all or nothing: when the work ends with an error, nothing stays. One in another one is a part of it |
 
 A row becomes a record: a field has the name of its column, and `itemName` also takes `item_name`. A `Maybe` takes NULL. Say which type you want, with a signature or `:: Server [Item]`. `Db.Row` is a row without a record.
 

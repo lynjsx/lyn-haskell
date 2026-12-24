@@ -1,0 +1,101 @@
+module App.Shop where
+
+import App.Accounts (me)
+import App.Money
+
+data Thing = Thing { id :: Int, name, about, kind :: Text, price, forMembers, stock :: Int, byLoan :: Bool, warranty :: Int } deriving (Show, Eq)
+data Order = Order { id, qty, cents :: Int, status, at :: Text, byLoan :: Bool, thing, name :: Text, own :: Bool } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "coop.member"
+goods :: Server [Thing]
+goods = Db.query "SELECT * FROM goods ORDER BY kind, name" []
+
+-- One's own orders; those who run the shop see all that wait
+-- @Rpc
+-- @Permission "coop.member"
+orders :: Server [Order]
+orders = do
+  user <- me
+  runs <- Auth.isAllowed "shop.run"
+  Db.query "SELECT o.id, o.qty, o.cents, o.status, o.at, o.loan_id IS NOT NULL AS by_loan, g.name AS thing, u.name, o.user_id = ?1 AS own FROM orders o JOIN goods g ON g.id = o.goods_id JOIN users u ON u.id = o.user_id WHERE o.user_id = ?1 OR (?2 AND o.status = 'ordered') ORDER BY o.status <> 'ordered', o.id DESC LIMIT 60" [Db.p user, Db.p runs]
+
+-- Paid from the savings at once. The price is the one of the shop, whatever the page said
+-- @Rpc
+-- @Permission "coop.member"
+buy :: Int -> Int -> Server [Order]
+buy i qty = do
+  when (qty < 1 || qty > 20) $ fail' 422 "One to twenty, please."
+  user <- me
+  thing <- Db.one "SELECT * FROM goods WHERE id = ?" [Db.p i] >>= maybe (fail' 404 "There is no such thing.") pure
+  let c = (thing :: Thing).forMembers * qty
+  Db.transaction $ do
+    n <- Db.exec "UPDATE goods SET stock = stock - ?1 WHERE id = ?2 AND stock >= ?1" [Db.p qty, Db.p i]
+    when (n /= 1) $ fail' 422 "There aren't that many left."
+    take' c ("Shop: " <> tshow qty <> " x " <> thing.name)
+    _ <- Db.exec "UPDATE users SET points = points + ? WHERE id = ?" [Db.p (c `div` 10000), Db.p user]
+    void $ Db.insert "INSERT INTO orders (user_id, goods_id, qty, cents) VALUES (?, ?, ?, ?)" [Db.p user, Db.p i, Db.p qty, Db.p c]
+  Live.publish "shop" ()
+  orders
+
+data Waiting = Waiting { userId, goodsId, qty, cents :: Int, loanId :: Maybe Int }
+
+-- Handed over at the desk, or taken back with the money
+-- @Rpc
+-- @Permission "shop.run" label="Run the shop" group="Coop"
+finish :: Int -> Bool -> Server [Order]
+finish i handedOver = do
+  user <- me
+  order <- Db.one "SELECT * FROM orders WHERE id = ? AND status = 'ordered'" [Db.p i] >>= maybe (fail' 404 "This order is finished.") pure
+  if handedOver then void $ Db.exec "UPDATE orders SET status = 'handed over' WHERE id = ?" [Db.p i] else do
+    when (isJust (order :: Waiting).loanId) $ fail' 422 "It is paid by a loan: talk to the loan officer."
+    when (order.userId == user) $ fail' 403 "Not for yourself. Ask a colleague."
+    Db.transaction $ do
+      _ <- Db.exec "UPDATE orders SET status = 'cancelled' WHERE id = ?" [Db.p i]
+      _ <- Db.exec "UPDATE goods SET stock = stock + ? WHERE id = ?" [Db.p order.qty, Db.p order.goodsId]
+      _ <- Db.exec "UPDATE users SET points = max(0, points - ?) WHERE id = ?" [Db.p (order.cents `div` 10000), Db.p order.userId]
+      move order.userId (Move "savings" order.cents ("Shop: order " <> tshow i <> " cancelled"))
+    Live.publish "shop" ()
+  orders
+
+-- ---- Raffles ----
+
+data Raffle = Raffle { id :: Int, title, prize :: Text, price, tickets, sold :: Int, mine, winner :: Maybe Text } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "coop.member"
+raffles :: Server [Raffle]
+raffles = do
+  user <- me
+  Db.query "SELECT r.id, r.title, r.prize, r.price, r.tickets, (SELECT COUNT(*) FROM tickets WHERE raffle_id = r.id) AS sold, (SELECT group_concat(nr, ', ') FROM tickets WHERE raffle_id = r.id AND user_id = ?) AS mine, (SELECT t.nr || ': ' || u.name FROM tickets t JOIN users u ON u.id = t.user_id WHERE t.id = r.winner_id) AS winner FROM raffles r ORDER BY r.id" [Db.p user]
+
+data Drawing = Drawing { title :: Text, price, tickets, sold :: Int }
+
+-- @Rpc
+-- @Permission "coop.member"
+drawTickets :: Int -> Int -> Server [Raffle]
+drawTickets i qty = do
+  when (qty < 1 || qty > 10) $ fail' 422 "One to ten tickets, please."
+  user <- me
+  raffle <- Db.one "SELECT title, price, tickets, (SELECT COUNT(*) FROM tickets WHERE raffle_id = raffles.id) AS sold FROM raffles WHERE id = ? AND winner_id IS NULL" [Db.p i] >>= maybe (fail' 404 "This raffle is over.") pure
+  let left = (raffle :: Drawing).tickets - raffle.sold
+  when (qty > left) $ fail' 422 ("There are " <> tshow left <> " tickets left.")
+  Db.transaction $ do
+    take' (raffle.price * qty) ("Tickets: " <> raffle.title)
+    forM_ [1 .. qty] $ \n -> Db.insert "INSERT INTO tickets (raffle_id, nr, user_id) VALUES (?, ?, ?)" [Db.p i, Db.p (raffle.sold + n), Db.p user]
+  Live.publish "raffles" ()
+  raffles
+
+-- Who draws has no ticket in it. SQLite takes one row by chance
+-- @Rpc
+-- @Permission "raffles.draw" label="Draw the winner of a raffle" group="Coop"
+draw :: Int -> Server [Raffle]
+draw i = do
+  user <- me
+  own <- has "SELECT 1 FROM tickets WHERE raffle_id = ? AND user_id = ?" [Db.p i, Db.p user]
+  when own $ fail' 403 "You have a ticket yourself. Somebody else has to draw."
+  n <- Db.exec "UPDATE raffles SET drawn_by = ?2, winner_id = (SELECT id FROM tickets WHERE raffle_id = ?1 ORDER BY random() LIMIT 1) WHERE id = ?1 AND winner_id IS NULL AND EXISTS (SELECT 1 FROM tickets WHERE raffle_id = ?1)" [Db.p i, Db.p user]
+  when (n == 0) $ fail' 422 "It is over, or nobody has a ticket."
+  note ("Drew the winner of raffle " <> tshow i)
+  Live.publish "raffles" ()
+  raffles

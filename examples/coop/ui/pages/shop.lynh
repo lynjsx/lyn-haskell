@@ -1,0 +1,81 @@
+import App.Shop
+
+-- @Page "/shop"
+-- @Permission "coop.member"
+shop :: Component
+shop = do
+  Page.title "Shop"
+  runs <- Auth.isAllowed "shop.run"
+  things <- liveFrom "shop" goods
+  asked <- liveFrom "shop" orders
+  search <- state ""
+  let found = [ g | g <- things, T.toLower (T.strip search) `T.isInfixOf` T.toLower (g.name <> " " <> g.kind) ]
+      take1 :: Thing -> Handler ()
+      take1 g = do
+        sure <- confirm ("Buy " <> g.name <> "?")
+        when sure $ do
+          asked =: buy g.id 1
+          things =: goods
+      giveBack i = do
+        asked =: finish i False
+        things =: goods
+  return
+    <>
+      <TopBar title="Shop" about="Paid from your savings; one point for each 100" />
+      <div class="content">
+        <label class="field"><span>Find</span><input type="search" value={search} onInput={\e -> search =: targetValue e} /></label>
+        <div class="grid grid-3">
+          {[ <section key={g.id} class="card goods">
+               <div class="card-header"><h2 class="card-title">{g.name}</h2><span class="badge">{g.kind}</span></div>
+               <p class="muted">{g.about}{if g.warranty == 0 then "" else ". " <> tshow g.warranty <> " months of warranty"}</p>
+               <p><strong>{formatMoney g.forMembers}</strong> <s class="muted">{formatMoney g.price}</s></p>
+               <div class="row-actions">
+                 {if g.stock == 0 then <span class="badge badge-danger">Sold out</span> else <button type="button" class="btn btn-sm btn-primary" onClick={take1 g}>Buy one</button>}
+                 <span class="muted">{g.stock} left</span>{if g.byLoan then <a href="/loans">In instalments</a> else mempty}
+               </div>
+             </section> | g <- found ]}
+        </div>
+        <section class="card"><h2 class="card-title">{if runs then "Orders that wait, and your own" else "Your orders"}</h2>
+          {if null asked then <p class="empty-state">No orders yet.</p> else mempty}
+          <div class="table-wrap"><table><tbody>
+            {[ <tr key={o.id} class="order">
+                 <td>{o.at}</td><td>{o.name}</td><td>{o.qty} x {o.thing}</td><td class="num">{formatMoney o.cents}</td>
+                 <td>{if runs && o.status == "ordered" then
+                   <div class="row-actions">
+                     <button type="button" class="btn btn-sm btn-primary" onClick={asked =: finish o.id True}>Handed over</button>
+                     {if o.own || o.byLoan then mempty else <button type="button" class="btn btn-sm" onClick={giveBack o.id}>Cancel, money back</button>}
+                   </div> else <span class="badge">{o.status}</span>}</td>
+               </tr> | o <- asked ]}
+          </tbody></table></div>
+        </section>
+      </div>
+    </>
+
+-- @Page "/raffles"
+-- @Permission "coop.member"
+rafflesPage :: Component
+rafflesPage = do
+  Page.title "Raffles"
+  draws <- Auth.isAllowed "raffles.draw"
+  open <- liveFrom "raffles" raffles
+  let drawNow i = do
+        sure <- confirm "Draw the winner now?"
+        when sure $ open =: draw i
+  return
+    <>
+      <TopBar title="Raffles" about="Who draws the winner has no ticket" />
+      <div class="content"><div class="grid grid-2">
+        {[ <section key={r.id} class="card raffle">
+             <div class="card-header"><h2 class="card-title">{r.title}</h2><span class="badge">{r.sold} of {r.tickets} sold</span></div>
+             <p>To win: {r.prize}. A ticket is {formatMoney r.price}.</p>
+             <p class="muted">{maybe "You have no ticket." ("Your tickets: " <>) r.mine}</p>
+             {case r.winner of
+               Just w -> <p class="alert alert-success winner">Ticket {w}</p>
+               Nothing ->
+                 <div class="row-actions">
+                   {if r.sold == r.tickets then <span class="badge badge-warning">Sold out</span> else <button type="button" class="btn btn-sm btn-primary" onClick={open =: drawTickets r.id 1}>Take a ticket</button>}
+                   {if draws then <button type="button" class="btn btn-sm" onClick={drawNow r.id}>Draw the winner</button> else mempty}
+                 </div>}
+           </section> | r <- open ]}
+      </div></div>
+    </>

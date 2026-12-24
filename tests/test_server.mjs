@@ -71,6 +71,17 @@ both good = do
     addNote "second" Nothing
   Db.value "select count(*) from notes" []
 
+-- One transaction in another one is a part of it
+-- @Rpc
+-- @Public
+parts :: Server Int
+parts = Db.transaction $ do
+  _ <- Db.transaction (addNote "one part" Nothing)
+  _ <- Db.transaction (addNote "another part" Nothing)
+  n <- Db.value "select count(*) from notes" []
+  when ((n :: Int) == 4) $ fail' 422 "Both were there, and go"
+  pure n
+
 -- @Rpc
 -- @Public
 twice :: Server Text
@@ -169,6 +180,8 @@ same((await ask(s, '/nowhere')).status, 404, 'a page that is not there');
 
 same((await rpc(s, W + 'both', [false])).status, 422, 'a transaction that ends early');
 same((await rpc(s, W + 'both', [true])).json.result, 2, 'left nothing behind');
+r = await rpc(s, W + 'parts');
+same([r.status, r.json.error, (await rpc(s, W + 'parts')).status], [422, 'Both were there, and go', 422], 'transactions in a transaction end with it');
 same((await rpc(s, W + 'twice')).json.result, 'taken', 'what the database refuses can be looked at');
 r = await ask(s, '/api/notes');
 same(r.json[0], { id: 1, itemName: 'first', price: 1.5, done: false, tag: null }, 'rows are records');

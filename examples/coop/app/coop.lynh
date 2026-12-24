@@ -1,0 +1,132 @@
+module App.Coop where
+
+import App.Accounts (me)
+import App.Money
+
+data Moved = Moved { id :: Int, account :: Text, cents :: Int, what, at, by :: Text } deriving (Show, Eq)
+data Mine = Mine { savings, shares, term, loan, points :: Int, moves :: [Moved] } deriving (Show, Eq)
+
+-- One's own accounts, and nobody else's
+-- @Rpc
+-- @Permission "coop.member" label="Have accounts" group="Coop"
+mine :: Server Mine
+mine = do
+  user <- me
+  savings <- balance user "savings"
+  shares <- balance user "shares"
+  term <- balance user "term"
+  loan <- balance user "loan"
+  points <- Db.value "SELECT points FROM users WHERE id = ?" [Db.p user]
+  moves <- Db.query "SELECT m.id, m.account, m.cents, m.note AS what, m.at, u.name AS by FROM moves m JOIN users u ON u.id = m.by_id WHERE m.user_id = ? ORDER BY m.id DESC LIMIT 8" [Db.p user]
+  pure Mine { savings, shares, term, loan, points, moves }
+
+-- From one's own savings into one's own shares or fixed savings; those can come back, shares stay as long as one is a member
+-- @Rpc
+-- @Permission "coop.member"
+pay :: Text -> Double -> Server Mine
+pay to given = do
+  user <- me
+  c <- amountOf given
+  let fromSavings what there = do
+        enough user "savings" c "There isn't that much in your savings."
+        transfer user Nothing (Move "savings" (negate c) what) there
+  case to of
+    "savings" -> do
+      enough user "term" c "There isn't that much in your fixed savings."
+      transfer user Nothing (Move "term" (negate c) "Back to savings") (Move "savings" c "From fixed savings")
+    "shares" -> fromSavings "For shares" (Move "shares" c "Shares")
+    "term" -> fromSavings "Fixed" (Move "term" c "Fixed savings")
+    _ -> fail' 422 "To what?"
+  mine
+
+-- All movements of one's own account, a hundred at a time
+-- @Rpc
+-- @Permission "coop.member"
+statement :: Text -> Int -> Server [Moved]
+statement account before = do
+  user <- me
+  Db.query "SELECT m.id, m.account, m.cents, m.note AS what, m.at, u.name AS by FROM moves m JOIN users u ON u.id = m.by_id WHERE m.user_id = ?1 AND (?2 = '' OR m.account = ?2) AND (?3 = 0 OR m.id < ?3) ORDER BY m.id DESC LIMIT 100" [Db.p user, Db.p account, Db.p before]
+
+data Line = Line { at, account :: Text, amount :: Double, what, by :: Text }
+
+-- @Route "GET" "/statement.csv"
+-- @Permission "coop.member"
+statementCsv :: Server ()
+statementCsv = do
+  user <- me
+  rows <- Db.query "SELECT m.at, m.account, m.cents / 100.0 AS amount, m.note AS what, u.name AS by FROM moves m JOIN users u ON u.id = m.by_id WHERE m.user_id = ? ORDER BY m.id" [Db.p user] :: Server [Line]
+  Http.respondCsv "statement.csv" rows
+
+-- ---- The desk: cash that comes in or goes out over the counter ----
+
+data Member = Member { id :: Int, name :: Text, savings :: Int } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "cash.desk" label="Take and pay out cash" group="Coop"
+members :: Server [Member]
+members = Db.query "SELECT u.id, u.name, COALESCE(SUM(m.cents), 0) AS savings FROM users u LEFT JOIN moves m ON m.user_id = u.id AND m.account = 'savings' WHERE u.role <> 'pending' GROUP BY u.id ORDER BY u.name" []
+
+-- Nobody serves himself: a cashier's own money goes through the hands of another cashier
+-- @Rpc
+-- @Permission "cash.desk"
+cash :: Int -> Text -> Double -> Server [Member]
+cash user way given = do
+  mine' <- me
+  when (user == mine') $ fail' 403 "Not for yourself. Ask a colleague."
+  there <- has "SELECT 1 FROM users WHERE id = ? AND role <> 'pending'" [Db.p user]
+  unless there $ fail' 404 "There is no such member."
+  c <- amountOf given
+  case way of
+    "in" -> move user (Move "savings" c "Deposit")
+    "out" -> enough user "savings" c "There isn't that much." >> move user (Move "savings" (negate c) "Paid out")
+    _ -> fail' 422 "In or out?"
+  members
+
+-- ---- Votes, and new members ----
+
+data Question = Question { id :: Int, title :: Text, open :: Bool, yes, no :: Int, said :: Maybe Bool } deriving (Show, Eq)
+
+-- How many said what; who said it stays between the member and the coop
+-- @Rpc
+-- @Permission "coop.member"
+questions :: Server [Question]
+questions = do
+  user <- me
+  Db.query "SELECT q.id, q.title, q.open, (SELECT COUNT(*) FROM votes WHERE question_id = q.id AND yes) AS yes, (SELECT COUNT(*) FROM votes WHERE question_id = q.id AND NOT yes) AS no, (SELECT yes FROM votes WHERE question_id = q.id AND user_id = ?) AS said FROM questions q ORDER BY q.open DESC, q.id" [Db.p user]
+
+-- @Rpc
+-- @Permission "coop.member"
+vote :: Int -> Bool -> Server [Question]
+vote i answer = do
+  user <- me
+  still <- has "SELECT 1 FROM questions WHERE id = ? AND open" [Db.p i]
+  unless still $ fail' 422 "This vote is over."
+  _ <- Db.exec "INSERT INTO votes VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET yes = excluded.yes" [Db.p i, Db.p user, Db.p answer]
+  questions
+
+-- @Rpc
+-- @Permission "votes.lead" label="Open and close votes" group="Coop"
+close :: Int -> Server [Question]
+close i = Db.exec "UPDATE questions SET open = 0 WHERE id = ?" [Db.p i] >> questions
+
+data Applicant = Applicant { id :: Int, name, email, joined :: Text } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "members.admit" label="Admit members" group="Coop"
+waiting :: Server [Applicant]
+waiting = Db.query "SELECT id, name, email, joined FROM users WHERE role = 'pending' ORDER BY id" []
+
+-- @Rpc
+-- @Permission "members.admit"
+admit :: Int -> Server [Applicant]
+admit i = do
+  _ <- Db.exec "UPDATE users SET role = 'member' WHERE id = ? AND role = 'pending'" [Db.p i]
+  note ("Admitted member " <> tshow i)
+  waiting
+
+data Total = Total { account :: Text, total :: Double, people :: Int }
+
+-- @Admin title="Money in the coop" type="table" group="Coop"
+-- @Permission "admin.access"
+totals :: Server [Total]
+totals = Db.query "SELECT account, SUM(cents) / 100.0 AS total, COUNT(DISTINCT user_id) AS people FROM moves GROUP BY account ORDER BY account" []

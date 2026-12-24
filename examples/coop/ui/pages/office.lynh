@@ -1,0 +1,113 @@
+import App.Accounts (me)
+import App.Loans (ForBoard (..), forBoard)
+import qualified App.Loans as Loans
+import App.Money (number)
+import App.Office
+
+-- @Page "/petty"
+-- @Permission "petty.see|petty.run"
+pettyPage :: Component
+pettyPage = do
+  Page.title "Petty cash"
+  pays <- Auth.isAllowed "petty.run"
+  fills <- Auth.isAllowed "board.vote"
+  first <- petty
+  box <- state first
+  return
+    <>
+      <TopBar title="Petty cash" about="Small sums out of the box; the board fills it up" />
+      <div class="content">
+        <div class="stat-card"><div class="stat-label">In the box</div><div class="stat-value">{formatMoney box.cents}</div></div>
+        {if pays then
+          <section class="card"><h2 class="card-title">A voucher</h2>
+            <form id="voucher" onSubmit={\e -> do { box =: pettyOut VoucherForm { amount = number (formValue "amount" e), kind = formValue "kind" e, payee = formValue "payee" e, purpose = formValue "purpose" e }; resetForm e }}>
+              <div class="form-grid">
+                <label class="field"><span>Amount</span><input name="amount" type="number" min="0.01" step="0.01" required /></label>
+                <label class="field"><span>Kind of cost</span><select name="kind">{[ <option value={k}>{k}</option> | k <- ["Office", "Transport", "Repairs", "Meetings", "Other" :: Text] ]}</select></label>
+                <label class="field"><span>Paid to</span><input name="payee" maxlength="100" required /></label>
+                <label class="field"><span>For what</span><input name="purpose" maxlength="200" required /></label>
+              </div>
+              <button type="submit" class="btn btn-primary">Pay out</button>
+            </form>
+          </section> else mempty}
+        {if fills then
+          <section class="card"><form id="fill" class="row-actions" onSubmit={\e -> do { box =: pettyIn (number (formValue "amount" e)); resetForm e }}>
+            <input name="amount" type="number" min="0.01" step="0.01" aria-label="Amount" required /><button type="submit" class="btn">Fill up</button>
+          </form></section> else mempty}
+        <section class="card"><div class="table-wrap"><table>
+          <thead><tr><th>When</th><th>Kind</th><th>Paid to</th><th>For what</th><th>By</th><th class="num">Amount</th></tr></thead>
+          <tbody>{[ <tr key={r.id}><td>{r.at}</td><td>{r.kind}</td><td>{r.payee}</td><td>{r.purpose}</td><td>{r.by}</td><td class="num">{formatMoney r.cents}</td></tr> | r <- box.rows ]}</tbody>
+        </table></div></section>
+      </div>
+    </>
+
+-- @Page "/board"
+-- @Permission "coop.member"
+board :: Component
+board = do
+  Page.title "Board"
+  mayVote <- Auth.isAllowed "board.vote"
+  firstMotions <- motions
+  firstLoans <- if mayVote then forBoard else pure []
+  asked <- state firstMotions
+  loans <- state firstLoans
+  return
+    <>
+      <TopBar title="Board" about="What the board decides, by more than half of its votes" />
+      <div class="content">
+        {[ <section key={l.id} class="card board-loan">
+             <div class="card-header"><h2 class="card-title">Loan of {formatMoney l.cents} for {l.name}</h2><span class="badge">{l.yes} yes, {l.no} no</span></div>
+             <p>{l.purpose}: {l.product}, {l.months} times {formatMoney l.monthly}</p>
+             {if l.own then <p class="muted">Your own: the others vote.</p> else
+               <div class="row-actions">
+                 <button type="button" class="btn btn-sm btn-primary" onClick={loans =: Loans.vote l.id True}>Yes</button>
+                 <button type="button" class="btn btn-sm" onClick={loans =: Loans.vote l.id False}>No</button>
+               </div>}
+           </section> | l <- loans ]}
+        {[ <section key={m.id} class="card motion">
+             <div class="card-header"><h2 class="card-title">{m.title}</h2><span class="badge">{m.status}</span></div>
+             <p>{m.about}</p>
+             <p class="muted">{m.by}, {m.at}. {m.yes} yes, {m.no} no.{case m.said of { Nothing -> ""; Just True -> " You said yes."; Just False -> " You said no." }}</p>
+             {if mayVote && m.status == "open" then
+               <div class="row-actions">
+                 <button type="button" class="btn btn-sm btn-primary" onClick={asked =: vote m.id True}>Yes</button>
+                 <button type="button" class="btn btn-sm" onClick={asked =: vote m.id False}>No</button>
+               </div> else mempty}
+           </section> | m <- asked ]}
+        {if mayVote then
+          <section class="card"><h2 class="card-title">Propose something</h2>
+            <form id="propose" onSubmit={\e -> do { asked =: propose (formValue "title" e) (formValue "about" e); resetForm e }}>
+              <label class="field"><span>Title</span><input name="title" maxlength="150" required /></label>
+              <label class="field"><span>What it is about</span><textarea name="about" maxlength="2000" rows="3" required></textarea></label>
+              <button type="submit" class="btn btn-primary">Propose</button>
+            </form>
+          </section> else mempty}
+      </div>
+    </>
+
+-- @Page "/team"
+-- @Permission "coop.member"
+team :: Component
+team = do
+  Page.title "Who works here"
+  pays <- Auth.isAllowed "staff.pay"
+  user <- me
+  first <- staff
+  people <- state first
+  let change :: Worker -> Handler ()
+      change s = do
+        sum' <- prompt ("A month for " <> s.name) ""
+        forM_ sum' $ \x -> people =: setSalary s.id (number x)
+  return
+    <>
+      <TopBar title="Who works here" about="What somebody earns is for that person and the chair" />
+      <div class="content"><section class="card"><div class="table-wrap"><table>
+        <thead><tr><th>Name</th><th>Job</th><th>Department</th><th class="num">A month</th></tr></thead>
+        <tbody>
+          {[ <tr key={s.id}><td>{s.name}</td><td>{s.job}</td><td>{s.department}</td>
+               <td class="num">{fmap formatMoney s.salary}{if pays && s.id /= user then <button type="button" class="btn btn-sm" onClick={change s}>Change</button> else mempty}</td>
+             </tr> | s <- people ]}
+        </tbody>
+      </table></div></section></div>
+    </>
+

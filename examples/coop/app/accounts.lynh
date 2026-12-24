@@ -1,0 +1,67 @@
+module App.Accounts where
+
+data Account = Account { id :: Int, email, name, role, passwordHash :: Text }
+
+-- @Init
+start :: Server ()
+start = do
+  Auth.grant "member" ["coop.member"]
+  Auth.grant "cashier" ["coop.member", "cash.desk", "shop.run", "petty.run"]
+  Auth.grant "officer" ["coop.member", "loans.decide"]
+  Auth.grant "director" ["coop.member", "board.vote", "petty.see"]
+  Auth.grant "chair" ["coop.member", "board.vote", "petty.see", "members.admit", "votes.lead", "raffles.draw", "staff.pay", "loans.terms", "admin.access"]
+  Live.allow "shop" "coop.member"
+  Live.allow "raffles" "coop.member"
+  tables <- Db.value "SELECT COUNT(*) FROM sqlite_master WHERE name = 'users'" [] :: Server Int
+  if tables == 0 then Env.logValue ("There are no tables yet. Run: lynh migrate" :: Text) else do
+    without <- Db.value "SELECT COUNT(*) FROM users WHERE password_hash = ''" [] :: Server Int
+    when (without > 0) $ do
+      given <- Env.get "DEMO_PASSWORD" ""
+      password <- if T.null given then Crypto.randomHex 6 else pure given
+      hash <- Auth.hashPassword password
+      _ <- Db.exec "UPDATE users SET password_hash = ? WHERE password_hash = ''" [Db.p hash]
+      when (T.null given) $ Env.logValue ("The password of all accounts is " <> password <> ". Choose one with DEMO_PASSWORD in .env")
+
+-- A public demo sets DEMO_LOGIN=on: then the sign-in page shows the password of all accounts, DEMO_PASSWORD
+demoPassword :: Server Text
+demoPassword = do
+  shown <- Env.get "DEMO_LOGIN" ""
+  if shown == "on" then Env.get "DEMO_PASSWORD" "" else pure ""
+
+-- @Rpc
+-- @Public
+-- @RateLimit 10 60
+signIn :: Text -> Text -> Server ()
+signIn email password = do
+  found <- Db.one "SELECT * FROM users WHERE email = ?" [Db.p (T.toLower (T.strip email))] :: Server (Maybe Account)
+  good <- case found of
+    Just a -> Auth.verifyPassword password a.passwordHash
+    Nothing -> False <$ Auth.hashPassword password -- takes as long, so that nobody can find out who has an account
+  case found of
+    Just a | good -> Auth.login Auth.User { id = a.id, email = a.email, name = a.name, role = a.role }
+    _ -> fail' 422 "Wrong address or password."
+
+-- @Rpc
+-- @Public
+signOut :: Server ()
+signOut = Auth.logout
+
+-- Everybody may apply; until the chair says yes there is nothing to see but that
+-- @Rpc
+-- @Public
+-- @RateLimit 5 300
+apply :: Text -> Text -> Text -> Server ()
+apply given email password = do
+  let name = T.strip given
+      address = T.toLower (T.strip email)
+  when (T.null name || T.length name > 100 || T.length address > 200 || not ("@" `T.isInfixOf` address)) $ fail' 422 "A name and an address, please."
+  when (T.length password < 10) $ fail' 422 "The password needs 10 characters or more."
+  taken <- Db.value "SELECT COUNT(*) FROM users WHERE email = ?" [Db.p address] :: Server Int
+  when (taken > 0) $ fail' 422 "This address is taken."
+  hash <- Auth.hashPassword password
+  i <- Db.insert "INSERT INTO users (name, email, password_hash) VALUES (?, ?, ?)" [Db.p name, Db.p address, Db.p hash]
+  Auth.login Auth.User { id = i, email = address, name, role = "pending" }
+
+-- | The id of who is signed in
+me :: Server Int
+me = maybe 0 (.id) <$> Auth.user

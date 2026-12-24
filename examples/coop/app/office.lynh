@@ -1,0 +1,129 @@
+module App.Office where
+
+import App.Accounts (me)
+import App.Loans (majority)
+import App.Money
+
+-- ---- Petty cash: small sums that are paid out of a box ----
+
+data Voucher = Voucher { id, cents :: Int, kind, payee, purpose, at, by :: Text } deriving (Show, Eq)
+data Petty = Petty { cents :: Int, rows :: [Voucher] } deriving (Show, Eq)
+data VoucherForm = VoucherForm { amount :: Double, kind, payee, purpose :: Text } deriving (Show, Eq)
+
+inTheBox :: Server Int
+inTheBox = Db.value "SELECT COALESCE(SUM(cents), 0) FROM petty" []
+
+-- @Rpc
+-- @Permission "petty.see|petty.run" label="See the petty cash" group="Coop"
+petty :: Server Petty
+petty = do
+  cents <- inTheBox
+  rows <- Db.query "SELECT p.id, p.cents, p.kind, p.payee, p.purpose, p.at, u.name AS by FROM petty p JOIN users u ON u.id = p.by_id ORDER BY p.id DESC LIMIT 100" []
+  pure Petty { cents, rows }
+
+-- @Rpc
+-- @Permission "petty.run" label="Pay from the petty cash" group="Coop"
+pettyOut :: VoucherForm -> Server Petty
+pettyOut form = do
+  user <- me
+  c <- amountOf form.amount
+  kind <- textOf form.kind 40 "What kind of cost is it?"
+  payee <- textOf form.payee 100 "Who gets it?"
+  purpose <- textOf form.purpose 200 "What is it for?"
+  there <- inTheBox
+  when (c > there) $ fail' 422 "There isn't that much in the box."
+  _ <- Db.insert "INSERT INTO petty (cents, kind, payee, purpose, by_id) VALUES (?, ?, ?, ?, ?)" [Db.p (negate c), Db.p kind, Db.p payee, Db.p purpose, Db.p user]
+  petty
+
+-- Filled up by the board, not by who pays out of it
+-- @Rpc
+-- @Permission "board.vote"
+pettyIn :: Double -> Server Petty
+pettyIn given = do
+  user <- me
+  c <- amountOf given
+  _ <- Db.insert "INSERT INTO petty (cents, kind, payee, purpose, by_id) VALUES (?, 'Filled up', 'The coop', '', ?)" [Db.p c, Db.p user]
+  note ("Filled up the petty cash with " <> formatMoney c)
+  petty
+
+-- ---- The board ----
+
+data Motion = Motion { id :: Int, title, about, status, at, by :: Text, yes, no :: Int, said :: Maybe Bool } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "coop.member"
+motions :: Server [Motion]
+motions = do
+  user <- me
+  Db.query "SELECT m.id, m.title, m.about, m.status, m.at, u.name AS by, (SELECT COUNT(*) FROM motion_votes WHERE motion_id = m.id AND yes) AS yes, (SELECT COUNT(*) FROM motion_votes WHERE motion_id = m.id AND NOT yes) AS no, (SELECT yes FROM motion_votes WHERE motion_id = m.id AND user_id = ?) AS said FROM motions m JOIN users u ON u.id = m.by_id ORDER BY m.status <> 'open', m.id DESC LIMIT 50" [Db.p user]
+
+-- @Rpc
+-- @Permission "board.vote"
+propose :: Text -> Text -> Server [Motion]
+propose title about = do
+  user <- me
+  t <- textOf title 150 "A title, please."
+  a <- textOf about 2000 "A few words about it, please."
+  _ <- Db.insert "INSERT INTO motions (title, about, by_id) VALUES (?, ?, ?)" [Db.p t, Db.p a, Db.p user]
+  motions
+
+-- @Rpc
+-- @Permission "board.vote"
+vote :: Int -> Bool -> Server [Motion]
+vote i answer = do
+  user <- me
+  open <- has "SELECT 1 FROM motions WHERE id = ? AND status = 'open'" [Db.p i]
+  unless open $ fail' 404 "This is decided already."
+  _ <- Db.exec "INSERT INTO motion_votes VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET yes = excluded.yes" [Db.p i, Db.p user, Db.p answer]
+  votes <- Db.value "SELECT COUNT(*) FROM motion_votes WHERE motion_id = ? AND yes = ?" [Db.p i, Db.p answer]
+  needed <- majority
+  when (votes >= needed) $ void $ Db.exec "UPDATE motions SET status = ? WHERE id = ?" [Db.p (if answer then "accepted" else "rejected" :: Text), Db.p i]
+  motions
+
+-- ---- Who works here ----
+
+data Worker = Worker { id :: Int, name, job, department :: Text, salary :: Maybe Int } deriving (Show, Eq)
+
+-- Names and jobs are for all members. What somebody earns is for that person, and for who has staff.pay: for others it isn't even in the answer
+-- @Rpc
+-- @Permission "coop.member"
+staff :: Server [Worker]
+staff = do
+  user <- me
+  pays <- Auth.isAllowed "staff.pay"
+  Db.query "SELECT u.id, u.name, s.job, s.department, CASE WHEN ?1 OR s.user_id = ?2 THEN s.salary END AS salary FROM staff s JOIN users u ON u.id = s.user_id ORDER BY u.name" [Db.p pays, Db.p user]
+
+-- @Rpc
+-- @Permission "staff.pay" label="See and change what people earn" group="Coop"
+setSalary :: Int -> Double -> Server [Worker]
+setSalary i given = do
+  user <- me
+  when (i == user) $ fail' 403 "Not for yourself."
+  c <- amountOf given
+  n <- Db.exec "UPDATE staff SET salary = ? WHERE user_id = ?" [Db.p c, Db.p i]
+  when (n == 0) $ fail' 404 "This person doesn't work here."
+  note ("Changed the salary of member " <> tshow i)
+  staff
+
+-- ---- For the Admin Console ----
+
+data Glance = Glance { members, waiting, loansToDecide, openOrders :: Int }
+
+-- @Admin title="At a glance" type="stats" group="Coop" order=1
+-- @Permission "admin.access"
+glance :: Server (Maybe Glance)
+glance = Db.one "SELECT (SELECT COUNT(*) FROM users WHERE role <> 'pending') AS members, (SELECT COUNT(*) FROM users WHERE role = 'pending') AS waiting, (SELECT COUNT(*) FROM loans WHERE status IN ('asked', 'board')) AS loans_to_decide, (SELECT COUNT(*) FROM orders WHERE status = 'ordered') AS open_orders" []
+
+data Decided = Decided { at :: Text, name :: Maybe Text, what :: Text }
+
+-- @Admin title="What was decided" type="log" group="Coop" order=3
+-- @Permission "admin.access"
+decided :: Server [Decided]
+decided = Db.query "SELECT l.at, u.name, l.what FROM log l LEFT JOIN users u ON u.id = l.by_id ORDER BY l.id DESC LIMIT 200" []
+
+data Bar = Bar { label :: Text, value :: Int }
+
+-- @Admin title="Loans by state" type="chart" group="Coop" order=2
+-- @Permission "admin.access"
+loansChart :: Server [Bar]
+loansChart = Db.query "SELECT status AS label, COUNT(*) AS value FROM loans GROUP BY status ORDER BY status" []
