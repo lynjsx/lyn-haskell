@@ -645,7 +645,10 @@ static void infer(LynVal *a, const char *fn, const char *method, const char *pat
     char low[160], word[128];
     const char *s = short_name(fn);
     size_t n = 0;
-    for (; s[n] && n + 1 < sizeof(low); n++) low[n] = (char)tolower((unsigned char)s[n]);
+    for (const char *p = s; *p && n + 2 < sizeof(low); p++) { /* deleteOrder: delete_order */
+        if (isupper((unsigned char)*p) && p > s && !isupper((unsigned char)p[-1])) low[n++] = '_';
+        low[n++] = (char)tolower((unsigned char)*p);
+    }
     low[n] = '\0';
     if (!*lyn_obj_get_str(a, "group", "")) {
         const char *g = NULL;
@@ -700,7 +703,8 @@ static bool by_convention(const char *fn, const char *path, const LynVal *anns) 
         low[n] = '\0';
         if (strcmp(low, "/admin") == 0 || strcmp(low, "/api/admin") == 0 || strstr(low, "/admin/")) return true;
     }
-    if (lyn_strncasecmp(short_name(fn), "admin_", 6) == 0) return true;
+    const char *own = short_name(fn);
+    if (lyn_strncasecmp(own, "admin_", 6) == 0 || (strncmp(own, "admin", 5) == 0 && isupper((unsigned char)own[5]))) return true;
     size_t n = 0;
     for (; fn[n] && n + 1 < sizeof(low); n++) low[n] = (char)tolower((unsigned char)fn[n]);
     low[n] = '\0';

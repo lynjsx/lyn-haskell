@@ -132,7 +132,7 @@ LynVal *lyn_port_admin_text(void) {
          "-- How the tab \"{name}\" looks\n"
          "-- @Init\n"
          "tab_{slugIdent} :: Server ()\n"
-         "tab_{slugIdent} = Page.adminGroup {nameJson} {nameJson} {order} {iconJson}\n"
+         "tab_{slugIdent} = Page.adminGroup {nameJson} {iconJson} {order} {descriptionJson}\n"
          "\n"
          "-- Another function on this tab, in any .lynh file:\n"
          "-- @Admin group={nameJson} type=\"table\" title=\"New panel\" order={nextOrder}\n"

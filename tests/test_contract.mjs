@@ -135,7 +135,7 @@ start = do
     void $ Db.exec "INSERT INTO books (title) VALUES ('Emma')" []
   Auth.grant "admin" ["books.read"]
   Live.allow "orders" "public"
-  Page.adminGroup "Shop" "Shop" 3 "box"
+  Page.adminGroup "Shop" "box" 3 "What we sell"
 `,
   'ui/pages/layout.lynh': 'layout :: Html -> Component\nlayout children = return <main>{children}</main>\n',
   'ui/pages/index.lynh': `-- @Rpc

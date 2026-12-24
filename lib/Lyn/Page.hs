@@ -12,6 +12,6 @@ description :: MonadIO m => Text -> m ()
 description t = void (liftIO (ask "page.meta" [JText "description", JText t]))
 stylesheet :: MonadIO m => Text -> m ()
 stylesheet u = void (liftIO (ask "page.stylesheet" [JText u]))
--- | In a function with @-- \@Init@: a group in the menu of the admin (name, title, order, icon)
+-- | In a function with @-- \@Init@: a tab of the admin: its name, icon, place in the order and a line about it
 adminGroup :: MonadIO m => Text -> Text -> Int -> Text -> m ()
-adminGroup n t o i = void (liftIO (ask "admin.group" [JText n, JText t, toWire o, JText i]))
+adminGroup name icon order about = void (liftIO (ask "admin.group" [JText name, JText icon, toWire order, JText about]))
