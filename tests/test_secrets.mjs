@@ -61,6 +61,7 @@ const CASES = {
   where: `let label = f n\n        where f x = if on then secret <> T.pack (show x) else "no"\n              on = admin && n > 0\n  ${back(`<div>{label}${NEXT}</div>`)}`,
   // what isn't used of the rows goes out empty, also where that can't be: a number, a list, one of several names
   rowsKinds: `rows <- kinds\n  ${back(`<div>{n}{[ <i key={k.id}>{k.id}{if admin && n > 0 then k.word else ""}</i> | k <- rows, k.id > n ]}{if admin then <b>{secret}</b> else mempty}${NEXT}</div>`)}`,
+  rowsLet: ROWS + `let some = filter (\\r -> r.id > 5) rows\n  ${back(`<div>{n}{[ <i key={r.id}>{r.id + n}{if admin then <b>{r.hidden}</b> else mempty}</i> | r <- some ]}${NEXT}</div>`)}`,
   rowsWhole: `rows <- rowsOf at\n  ${back(`<div>{n}{[ <i key={r.id}>{r.id}{if admin then <b>{T.length (T.pack (show n)) + r.id}{secret}</b> else mempty}</i> | r <- rows ]}<u>{length rows + n}</u>${NEXT}</div>`)}`.replace('{length rows + n}', '{n}'),
   title: `when admin $ Page.title (secret <> "!")\n  ${back(`<p>{n}${NEXT}</p>`)}`,
   allowed: `may <- Auth.isAllowed "secrets.see"\n  ${back(`<div>{if may && n > 0 then secret else "no"}${NEXT}</div>`)}`,
