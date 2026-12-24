@@ -1,0 +1,114 @@
+import App.Accounts (me)
+import App.Pay
+import App.People (PersonForm (..), Someone (..))
+import qualified App.People as People
+
+data Choice = Choice { id :: Int, name :: Text }
+
+-- What stands in the window for a person
+written :: Event -> PersonForm
+written e = PersonForm
+  { id = number "id", name = text "name", email = text "email", title = text "title", departmentId = number "department", role = text "role"
+  , wage = fromMaybe (-1) (readText (text "wage")), maxHours = number "hours", skills = text "skills", password = Just (text "password") }
+  where text name = formValue name e
+        number name = fromMaybe 0 (readText (text name))
+
+-- @Page "/people"
+-- @Auth
+everybody :: Component
+everybody = do
+  Page.title "People"
+  may <- Auth.isAllowed "people.edit"
+  departments <- Db.query "SELECT id, name FROM departments ORDER BY id" [] :: Server [Choice]
+  people <- liveFrom "roster" People.list
+  form <- state (Nothing :: Maybe Someone)
+  search <- state ""
+  let nobody = Someone { id = 0, name = "", title = "", skills = "", active = True, departmentId = 1, department = "", color = "", email = Just "", role = Just "staff", wage = Just 0, wageText = Just "0", maxHours = Just 40 }
+      found = [ u | u <- people, T.toLower search `T.isInfixOf` T.toLower (T.unwords [u.name, u.title, u.skills, u.department]) ]
+      close = form =: Nothing
+  return
+    <div class="page">
+      <header class="page-head"><h1>People</h1>{if may then <button type="button" class="btn btn-primary" onClick={form =: Just nobody}>Somebody new</button> else mempty}</header>
+      <div class="toolbar"><input type="search" class="search-input" placeholder="A name, a job, or what somebody can do" value={search} onInput={\e -> search =: targetValue e} /></div>
+      <div class="staff-grid">
+        {[ <section key={u.id} class="staff-card">
+             <div class="row-between"><strong>{u.name}</strong>{if u.active then <span class="pill pill-subtle">{u.department}</span> else <span class="pill pill-danger">left</span>}</div>
+             <div class="small muted">{u.title}</div><div class="small">{u.skills}</div>
+             {case u.wageText of { Nothing -> mempty; Just w -> <div class="staff-stats small"><span>{w} an hour</span> <span>{u.maxHours} h a week</span></div> }}
+             {if not may then mempty else if u.active then
+               <div class="row-gap">
+                 <button type="button" class="btn btn-sm btn-ghost" onClick={form =: Just u}>Change</button>
+                 <button type="button" class="btn btn-sm btn-ghost" onClick={do { sure <- confirm (u.name <> " doesn't work here any more?"); when sure (people =: People.leave u.id) }}>Has left</button>
+               </div>
+             else
+               <div class="row-gap"><button type="button" class="btn btn-sm btn-ghost" onClick={do { word <- prompt "A new password, 10 characters or more" ""; forM_ word (\w -> people =: People.back u.id w) }}>Is back</button></div>}
+           </section> | u <- found ]}
+      </div>
+      {case form of
+        Nothing -> mempty
+        Just f ->
+          <div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-label="A person" onKeyDown={\e -> when (eventKey e == "Escape") close}>
+            <div class="modal-head"><h2>{if f.id == 0 then "Somebody new" else f.name}</h2><button type="button" class="btn btn-sm btn-ghost" aria-label="Close" onClick={close}>×</button></div>
+            <form class="stack" onSubmit={\e -> do { people =: People.save (written e); close }}>
+              <input type="hidden" name="id" value={f.id} />
+              <div class="form-grid">
+                <label class="field"><span>Name</span><input name="name" value={f.name} required /></label>
+                <label class="field"><span>Email</span><input name="email" type="email" value={f.email} required /></label>
+                <label class="field"><span>Job</span><input name="title" value={f.title} /></label>
+                <label class="field"><span>Department</span><select name="department" value={f.departmentId}>{[ <option value={d.id}>{d.name}</option> | d <- departments ]}</select></label>
+                <label class="field"><span>Wage an hour</span><input name="wage" type="number" min="0" max="1000" step="0.01" value={f.wageText} required /></label>
+                <label class="field"><span>Hours a week</span><input name="hours" type="number" min="1" max="60" value={f.maxHours} required /></label>
+                <label class="field"><span>Role</span><select name="role" value={f.role}><option value="staff">Staff</option><option value="manager">Manager</option></select></label>
+                <label class="field"><span>Can do</span><input name="skills" value={f.skills} /></label>
+                {if f.id == 0 then <label class="field"><span>First password</span><input name="password" type="password" autocomplete="new-password" minlength="10" required /></label> else mempty}
+              </div>
+              <div class="modal-foot"><button type="submit" class="btn btn-primary">Save</button></div>
+            </form>
+          </div></div>}
+    </div>
+
+-- @Page "/wages"
+-- @Permission "wages.see"
+wages :: Component
+wages = do
+  Page.title "Wages"
+  user <- me
+  see <- liveFrom "roster" week
+  mine <- liveFrom ("user:" <> tshow user) jobs
+  return
+    <div class="page">
+      <header class="page-head">
+        <div><h1>Wages of the week of {see.first}</h1><p class="muted">What is over somebody's limit is paid one and a half times. Another week is chosen on the page Week</p></div>
+        <button type="button" class="btn btn-primary" onClick={mine =: export}>Export</button>
+      </header>
+      <div class="two-col">
+        <section class="panel"><h2>Departments</h2>
+          {[ <div key={d.id} class="budget-row">
+               <div class="row-between"><strong>{d.name}</strong><span class={if d.cost > d.budget then "text-danger" else ""}>{formatMoney d.cost} of {formatMoney d.budget}</span></div>
+               <progress max={max 1 d.budget} value={d.cost}></progress>
+               <div class="row-between small"><span>{d.hours} hours</span>
+                 <button type="button" class="btn btn-sm btn-ghost" onClick={do { sum <- prompt "The budget of a week" ""; forM_ (sum >>= readText) (\x -> see =: setBudget d.id x) }}>Change</button></div>
+             </div> | d <- see.departments ]}
+          <p>{see.free} free shifts</p>
+        </section>
+        <section class="panel"><h2>Over the limit</h2>
+          {if null see.over then <p class="muted">Nobody.</p> else mempty}
+          {[ <p key={u.id} class="text-warn">{u.name}: {u.hours} of {u.most} hours</p> | u <- see.over ]}
+        </section>
+      </div>
+      <div class="two-col">
+        <section class="panel"><h2>Your jobs</h2>
+          {if null mine then <p class="muted">Nothing yet.</p> else mempty}
+          {[ <div key={j.id} class="job-card">
+               <div class="row-between"><strong>{j.kind}</strong><span class="pill pill-info">{j.status}</span></div>
+               <progress max="100" value={j.progress}></progress>
+               {if j.status == "completed"
+                 then <div class="small">{j.result}{if j.kind == "wages" then <a href={"/wages/" <> tshow j.id} data-reload> Download</a> else mempty}</div>
+                 else <div class="small muted">{j.message}</div>}
+             </div> | j <- mine ]}
+        </section>
+        <section class="panel"><h2>What was changed</h2><div class="audit-list">
+          {[ <div key={l.id} class="audit-row"><strong>{l.name}</strong> {l.what} <span class="small muted">{l.at}</span></div> | l <- see.entries ]}
+        </div></section>
+      </div>
+    </div>

@@ -1,0 +1,35 @@
+import App.Accounts
+
+layout :: Html -> Component
+layout children = do
+  Page.stylesheet "/style.css"
+  who <- Auth.user
+  case who of
+    Nothing -> return <div class="app-shell auth-shell"><main class="main-area auth-main">{children}</main></div>
+    Just user -> do
+      path <- (.path) <$> Http.request
+      wages <- Auth.isAllowed "wages.see"
+      let link to name = <a href={to} class={if path == to then "nav-item active" else "nav-item"}>{name :: Text}</a>
+      return
+        <div class="app-shell">
+          <aside class="sidebar">
+            <div class="brand"><span class="brand-mark">RO</span><div><div class="brand-name">Roster</div><div class="brand-sub">An example of Lyn Haskell</div></div></div>
+            <nav class="nav-list">
+              {link "/" "Week"}
+              {link "/leave" "Leave"}
+              {link "/swaps" "Swaps"}
+              {link "/people" "People"}
+              {if wages then link "/wages" "Wages" else mempty}
+            </nav>
+            <div class="sidebar-spacer"></div>
+            <div class="persona-box"><div class="persona-name">{user.name}</div><div class="persona-role">{user.role}</div><SignOutButton /></div>
+          </aside>
+          <main class="main-area">{children}</main>
+        </div>
+
+signOutButton :: Component
+signOutButton = return <button type="button" class="btn btn-sm btn-ghost" onClick={do { signOut; navigate "/login"; reload }}>Sign out</button>
+
+-- @NotFound
+notFound :: Component
+notFound = return <div class="page"><h1>There is no such page</h1><p><a href="/">To the week</a></p></div>

@@ -1,0 +1,153 @@
+module App.Pay where
+
+import App.Accounts (me)
+import App.Roster (against, inWeek, minutes, monday, note, pay, worked)
+
+data Department = Department { id :: Int, name, color :: Text, budget, cost :: Int, hours :: Double } deriving (Show, Eq)
+data Over = Over { id :: Int, name :: Text, hours :: Double, most :: Int } deriving (Show, Eq)
+data Entry = Entry { id :: Int, what, at :: Text, name :: Maybe Text } deriving (Show, Eq)
+data Wages = Wages { first :: Text, departments :: [Department], over :: [Over], free :: Int, entries :: [Entry] } deriving (Show, Eq)
+
+-- What the week costs: what is over somebody's limit is paid one and a half times
+-- @Rpc
+-- @Permission "wages.see" label="See wages" group="Roster"
+week :: Server Wages
+week = do
+  first <- monday
+  departments <- Db.query ("SELECT d.id, d.name, d.color, d.budget, COALESCE(SUM(" <> pay <> "), 0) AS cost, COALESCE(SUM(w.m), 0) / 60.0 AS hours FROM departments d LEFT JOIN (" <> worked <> ") w ON w.department_id = d.id GROUP BY d.id ORDER BY d.id") [Db.p first]
+  over <- Db.query ("SELECT w.id, w.name, w.m / 60.0 AS hours, w.most / 60 AS most FROM (" <> worked <> ") w WHERE w.m > w.most ORDER BY w.m - w.most DESC") [Db.p first]
+  free <- Db.value ("SELECT COUNT(*) FROM shifts s WHERE s.user_id IS NULL AND " <> inWeek) [Db.p first]
+  entries <- Db.query "SELECT l.id, l.what, l.at, u.name FROM log l LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 20" []
+  pure Wages { first, departments, over, free, entries }
+
+-- @Rpc
+-- @Permission "wages.edit" label="Set the budgets" group="Roster"
+setBudget :: Int -> Double -> Server Wages
+setBudget i amount = do
+  unless (amount >= 0 && amount <= 1000000) $ fail' 422 "An amount from 0 to 1,000,000, please."
+  n <- Db.exec "UPDATE departments SET budget = ? WHERE id = ?" [Db.p (floor (amount * 100 + 0.5) :: Int), Db.p i]
+  when (n == 0) $ fail' 404 "There is no such department."
+  note ("set the budget of department " <> tshow i)
+  week
+
+-- ---- Work for later: the queue does it, and says how far it is ----
+
+data Asked = Asked { first :: Text, user :: Int }
+data Done = Done { text :: Text, file :: Maybe Text }
+data Job = Job { id :: Int, kind, status :: Text, progress :: Int, message, result :: Text } deriving (Show, Eq)
+
+-- Only one's own jobs
+-- @Rpc
+-- @Auth
+jobs :: Server [Job]
+jobs = do
+  user <- me
+  there <- Db.value "SELECT COUNT(*) FROM sqlite_master WHERE name = 'lyn_jobs'" [] :: Server Int
+  if there == 0 then pure [] else
+    Db.query "SELECT id, type AS kind, status, progress, COALESCE(progress_msg, '') AS message, COALESCE(json_extract(NULLIF(result, ''), '$.text'), '') AS result FROM lyn_jobs WHERE owner_id = ? ORDER BY id DESC LIMIT 8" [Db.p (tshow user)]
+
+begin :: Text -> Server [Job]
+begin job = do
+  user <- me
+  first <- monday
+  _ <- Queue.pushFor user job Asked { first, user }
+  jobs
+
+finish :: Asked -> Text -> Server ()
+finish asked message = do
+  Queue.progress 100 message
+  Live.publish ("user:" <> tshow asked.user) ()
+
+-- @Rpc
+-- @Permission "roster.edit"
+-- @RateLimit 10 60
+fill :: Server [Job]
+fill = begin "fill"
+
+data Free = Free { id, departmentId :: Int, day, starts, ends :: Text, m :: Int }
+newtype Candidate = Candidate { id :: Int }
+
+-- Each free shift goes to whoever of the department has worked least and has time for it. Doing it twice changes nothing more
+-- @Job "fill"
+fillJob :: Asked -> Server Done
+fillJob asked = do
+  free <- Db.query ("SELECT s.id, s.department_id, s.day, s.starts, s.ends, " <> minutes <> " AS m FROM shifts s WHERE s.user_id IS NULL AND s.day >= date('now') AND " <> inWeek <> " ORDER BY s.day, s.starts") [Db.p asked.first] :: Server [Free]
+  given <- forM free $ \s -> do
+    people <- Db.query ("SELECT w.id FROM (" <> worked <> ") w JOIN users u ON u.id = w.id WHERE u.active AND w.department_id = ?2 AND w.m + ?3 <= w.most ORDER BY w.m * 1.0 / w.most, w.id") [Db.p asked.first, Db.p s.departmentId, Db.p s.m]
+    firstWhoCan s people
+  Live.publish "roster" ()
+  finish asked "done"
+  pure (Done (tshow (length (filter (> 0) given)) <> " of " <> tshow (length free) <> " free shifts have somebody") Nothing)
+
+firstWhoCan :: Free -> [Candidate] -> Server Int
+firstWhoCan _ [] = pure 0
+firstWhoCan s (p : others) = do
+  why <- against s.id p.id s.day s.starts s.ends
+  if T.null why
+    then Db.exec "UPDATE shifts SET user_id = ? WHERE id = ? AND user_id IS NULL" [Db.p p.id, Db.p s.id]
+    else firstWhoCan s others
+
+-- @Rpc
+-- @Permission "wages.export" label="Export the wages" group="Roster"
+-- @RateLimit 10 60
+export :: Server [Job]
+export = begin "wages"
+
+-- Texts that a spreadsheet would take for a formula get a ' in front
+cell :: Text -> Text
+cell t = "\"" <> T.replace "\"" "\"\"" (if T.take 1 t `elem` ["=", "+", "-", "@"] then "'" <> t else t) <> "\""
+
+data Line = Line { name, department, hours, over, wage, sum :: Text }
+
+-- @Job "wages"
+wagesJob :: Asked -> Server Done
+wagesJob asked = do
+  rows <- Db.query ("SELECT w.name, d.name AS department, printf('%g', w.m / 60.0) AS hours, printf('%g', MAX(0, w.m - w.most) / 60.0) AS over, printf('%.2f', w.wage / 100.0) AS wage, printf('%.2f', " <> pay <> " / 100.0) AS sum FROM (" <> worked <> ") w JOIN departments d ON d.id = w.department_id WHERE w.m > 0 ORDER BY w.name") [Db.p asked.first] :: Server [Line]
+  name <- Crypto.randomHex 16
+  let path = "wages/" <> name <> ".csv"
+      line r = T.intercalate "," (map cell [r.name, r.department, r.hours, r.over, r.wage, r.sum])
+  _ <- Storage.put path (T.intercalate "\r\n" ("name,department,hours,over,wage,pay" : map line rows))
+  finish asked "written"
+  pure (Done ("The week of " <> asked.first <> ", " <> tshow (length rows) <> " people") (Just path))
+
+newtype Stored = Stored { path :: Maybe Text }
+
+-- Only who asked for it gets the file
+-- @Route "GET" "/wages/{id}"
+-- @Permission "wages.export"
+exported :: Server ()
+exported = do
+  i <- Http.param "id"
+  user <- me
+  job <- Db.one "SELECT json_extract(NULLIF(result, ''), '$.file') AS path FROM lyn_jobs WHERE id = ? AND type = 'wages' AND status = 'completed' AND owner_id = ?" [Db.p (fromMaybe 0 (readText i) :: Int), Db.p (tshow user)] :: Server (Maybe Stored)
+  text <- maybe (pure Nothing) Storage.get (job >>= (.path))
+  case text of
+    Nothing -> fail' 404 "This export isn't there."
+    Just t -> do
+      Http.setHeader "Content-Disposition" "attachment; filename=\"wages.csv\""
+      Http.respond 200 "text/csv; charset=utf-8" t
+
+-- ---- For the Admin Console ----
+
+data Glance = Glance { shifts, free, drafts, leaveToDecide :: Int }
+
+-- @Admin title="This week" type="stats" group="Roster" order=1
+-- @Permission "admin.access"
+glance :: Server (Maybe Glance)
+glance = do
+  first <- monday
+  Db.one ("SELECT COUNT(*) AS shifts, COALESCE(SUM(s.user_id IS NULL), 0) AS free, COALESCE(SUM(NOT s.published), 0) AS drafts, (SELECT COUNT(*) FROM leave WHERE status = 'asked') AS leave_to_decide FROM shifts s WHERE " <> inWeek) [Db.p first]
+
+data Paid = Paid { name, title, department :: Text, wage :: Double, maxHours :: Int }
+
+-- @Admin title="People and wages" type="table" group="Roster" order=2
+-- @Permission "wages.see"
+people :: Server [Paid]
+people = Db.query "SELECT u.name, u.title, d.name AS department, u.wage_cents / 100.0 AS wage, u.max_hours FROM users u JOIN departments d ON d.id = u.department_id ORDER BY u.name" []
+
+data Changed = Changed { at :: Text, name :: Maybe Text, what :: Text }
+
+-- @Admin title="What was changed" type="log" group="Roster" order=3
+-- @Permission "admin.access"
+changes :: Server [Changed]
+changes = Db.query "SELECT l.at, u.name, l.what FROM log l LEFT JOIN users u ON u.id = l.user_id ORDER BY l.id DESC LIMIT 200" []

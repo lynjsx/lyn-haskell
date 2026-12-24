@@ -1,0 +1,229 @@
+module App.Roster where
+
+import App.Accounts (me)
+
+-- A free shift has the user 0
+data Shift = Shift { id, userId, departmentId :: Int, day, starts, ends :: Text, rest :: Int, published :: Bool, notes, department, color :: Text } deriving (Show, Eq)
+data Person = Person { id :: Int, name, title :: Text, departmentId, maxHours :: Int, color :: Text, hours :: Double } deriving (Show, Eq)
+data Day = Day { day, name :: Text } deriving (Show, Eq)
+data Away = Away { userId :: Int, first, last :: Text } deriving (Show, Eq)
+data Gap = Gap { id :: Int, name :: Text, people, n, there :: Int } deriving (Show, Eq)
+data Week = Week { days :: [Day], people :: [Person], shifts :: [Shift], leave :: [Away], gaps :: [Gap], cost :: Maybe Int } deriving (Show, Eq)
+
+-- What the window for a shift sends
+data ShiftForm = ShiftForm { id, userId, departmentId :: Int, day, starts, ends :: Text, rest :: Int, published :: Bool, notes :: Text } deriving (Show, Eq)
+
+-- The week that the visitor looks at begins with this Monday; it stays in the session
+monday :: Server Text
+monday = Auth.sessionGet "week" >>= maybe (Db.value "SELECT date('now', 'weekday 0', '-6 days')" []) pure
+
+-- Minutes of work, also over midnight
+minutes :: Text
+minutes = "(((strftime('%s', '2000-01-01 ' || s.ends) - strftime('%s', '2000-01-01 ' || s.starts)) / 60 + 1440) % 1440 - s.rest)"
+
+inWeek :: Text
+inWeek = "s.day >= ?1 AND s.day < date(?1, '+7 days')"
+
+-- One row for each person: minutes of the week, how many are paid as they are, and the wage. What is over the limit is paid one and a half times
+worked :: Text
+worked = "SELECT u.id, u.name, u.department_id, u.wage_cents AS wage, u.max_hours * 60 AS most, COALESCE(SUM(" <> minutes <> "), 0) AS m FROM users u LEFT JOIN shifts s ON s.user_id = u.id AND " <> inWeek <> " GROUP BY u.id"
+
+pay :: Text
+pay = "(w.m * w.wage + MAX(0, w.m - w.most) * w.wage / 2) / 60"
+
+-- Who did what, for the managers
+note :: Text -> Server ()
+note what = do
+  user <- me
+  void $ Db.insert "INSERT INTO log (user_id, what) VALUES (?, ?)" [Db.p user, Db.p what]
+
+-- What a manager sees, and what the others see: no drafts, no wages
+-- @Rpc
+-- @Auth
+week :: Server Week
+week = do
+  first <- monday
+  edit <- Auth.isAllowed "roster.edit"
+  wages <- Auth.isAllowed "wages.see"
+  let given = [Db.p first, Db.p edit]
+  days <- Db.query "SELECT date(?1, '+' || value || ' days') AS day, substr('MonTueWedThuFriSatSun', value * 3 + 1, 3) AS name FROM json_each('[0,1,2,3,4,5,6]')" [Db.p first]
+  people <- Db.query ("SELECT u.id, u.name, u.title, u.department_id, u.max_hours, d.color, (SELECT COALESCE(SUM(" <> minutes <> "), 0) / 60.0 FROM shifts s WHERE s.user_id = u.id AND " <> inWeek <> " AND (s.published OR ?2)) AS hours FROM users u JOIN departments d ON d.id = u.department_id WHERE u.active ORDER BY d.id, u.name") given
+  shifts <- Db.query ("SELECT s.id, COALESCE(s.user_id, 0) AS user_id, s.department_id, s.day, s.starts, s.ends, s.rest, s.published, s.notes, d.name AS department, d.color FROM shifts s JOIN departments d ON d.id = s.department_id WHERE " <> inWeek <> " AND (s.published OR ?2) ORDER BY s.starts") given
+  leave <- Db.query "SELECT user_id, first, last FROM leave WHERE status = 'granted' AND last >= ?1 AND first < date(?1, '+7 days')" [Db.p first]
+  -- who is missing: fewer people than the department needs that day
+  gaps <- Db.query "SELECT d.id, d.name, d.people, dd.value AS n, (SELECT COUNT(DISTINCT s.user_id) FROM shifts s WHERE s.department_id = d.id AND s.day = date(?1, '+' || dd.value || ' days') AND (s.published OR ?2)) AS there FROM departments d, json_each('[0,1,2,3,4,5,6]') dd ORDER BY d.id, dd.value" given
+  cost <- if wages then Just <$> Db.value ("SELECT COALESCE(SUM(" <> pay <> "), 0) FROM (" <> worked <> ") w") [Db.p first] else pure Nothing
+  pure Week { days, people, shifts, leave, gaps, cost }
+
+-- @Rpc
+-- @Auth
+turn :: Int -> Server Week
+turn weeks = do
+  when (abs weeks > 60) $ fail' 422 "That's too far."
+  if weeks == 0 then Auth.sessionDelete "week" else do
+    first <- monday
+    to <- Env.addDays first (weeks * 7)
+    Auth.sessionSet "week" to
+  week
+
+changed :: Server Week
+changed = Live.publish "roster" () >> week
+
+has :: Text -> [Db.Param] -> Server Bool
+has sql given = do
+  n <- Db.value ("SELECT EXISTS (" <> sql <> ")") given
+  pure ((n :: Int) == 1)
+
+-- Why this person can't work then; "" when nothing is against it
+against :: Int -> Int -> Text -> Text -> Text -> Server Text
+against shift user day starts ends
+  | user == 0 = pure ""
+  | otherwise = do
+      away <- has "SELECT 1 FROM leave WHERE user_id = ? AND status = 'granted' AND ? BETWEEN first AND last" [Db.p user, Db.p day]
+      here <- has "SELECT 1 FROM users WHERE id = ? AND active" [Db.p user]
+      let until' = if ends <= starts then "24:00" else ends
+      busy <- has "SELECT 1 FROM shifts WHERE user_id = ? AND day = ? AND id <> ? AND starts < ? AND CASE WHEN ends <= starts THEN '24:00' ELSE ends END > ?" [Db.p user, Db.p day, Db.p shift, Db.p until', Db.p starts]
+      pure $ if away then "This person is on leave that day."
+        else if not here then "This person doesn't work here any more."
+        else if busy then "This person has a shift at that time."
+        else ""
+
+-- It ends here, with the reason, when something is against it
+unlessAgainst :: Text -> Server ()
+unlessAgainst why = unless (T.null why) $ fail' 422 why
+
+data Sum = Sum { hours :: Text, maxHours :: Int, tooMuch :: Bool }
+
+-- While one writes: what stands against it, or that it is a lot
+-- @Rpc
+-- @Permission "roster.edit"
+check :: ShiftForm -> Server Text
+check form = do
+  why <- against form.id form.userId form.day form.starts form.ends
+  if form.userId == 0 || not (T.null why) then pure why else do
+    first <- monday
+    found <- Db.one ("SELECT printf('%g', h) AS hours, max_hours, h > max_hours AS too_much FROM (SELECT ROUND((COALESCE((SELECT SUM(" <> minutes <> ") FROM shifts s WHERE s.user_id = ?2 AND s.id <> ?3 AND " <> inWeek <> "), 0) + (SELECT " <> minutes <> " FROM (SELECT ?4 AS starts, ?5 AS ends, ?6 AS rest) s)) / 60.0, 1) AS h, max_hours FROM users WHERE id = ?2)") [Db.p first, Db.p form.userId, Db.p form.id, Db.p form.starts, Db.p form.ends, Db.p form.rest] :: Server (Maybe Sum)
+    pure $ case found of
+      Just s | s.tooMuch -> "That makes " <> s.hours <> " of " <> tshow s.maxHours <> " hours."
+      _ -> ""
+
+-- @Rpc
+-- @Permission "roster.edit" label="Write the roster" group="Roster"
+save :: ShiftForm -> Server Week
+save form = do
+  good <- has "SELECT 1 WHERE date(?1, '+0 days') = ?1 AND strftime('%H:%M', ?2) = ?2 AND strftime('%H:%M', ?3) = ?3" [Db.p form.day, Db.p form.starts, Db.p form.ends]
+  when (not good || form.starts == form.ends) $ fail' 422 "This needs a day and two times."
+  when (form.rest < 0 || form.rest > 180) $ fail' 422 "0 to 180 minutes of rest, please."
+  department <- has "SELECT 1 FROM departments WHERE id = ?" [Db.p form.departmentId]
+  unless department $ fail' 422 "Which department?"
+  against form.id form.userId form.day form.starts form.ends >>= unlessAgainst
+  let user = if form.userId == 0 then Nothing else Just form.userId
+      values = [Db.p user, Db.p form.departmentId, Db.p form.day, Db.p form.starts, Db.p form.ends, Db.p form.rest, Db.p form.published, Db.p (T.strip form.notes)]
+  if form.id == 0 then do
+    _ <- Db.insert "INSERT INTO shifts (user_id, department_id, day, starts, ends, rest, published, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)" values
+    note ("wrote a shift on " <> form.day)
+  else do
+    _ <- Db.exec "UPDATE shifts SET user_id = ?, department_id = ?, day = ?, starts = ?, ends = ?, rest = ?, published = ?, notes = ? WHERE id = ?" (values ++ [Db.p form.id])
+    -- who else asked for this shift asked for another one
+    _ <- Db.exec "UPDATE swaps SET status = 'refused' WHERE shift_id = ? AND status IN ('asked', 'agreed')" [Db.p form.id]
+    note ("changed a shift on " <> form.day)
+  changed
+
+-- @Rpc
+-- @Permission "roster.edit"
+remove :: Int -> Server Week
+remove i = do
+  _ <- Db.exec "DELETE FROM swaps WHERE shift_id = ?" [Db.p i]
+  n <- Db.exec "DELETE FROM shifts WHERE id = ?" [Db.p i]
+  when (n == 1) $ note ("deleted shift " <> tshow i)
+  changed
+
+-- @Rpc
+-- @Permission "roster.edit"
+publish :: Server Week
+publish = do
+  first <- monday
+  n <- Db.exec ("UPDATE shifts AS s SET published = 1 WHERE NOT s.published AND " <> inWeek) [Db.p first]
+  note ("published " <> tshow n <> " shifts of the week of " <> first)
+  changed
+
+-- The week before as drafts. Who has something at that time, is on leave or has gone leaves the shift free
+-- @Rpc
+-- @Permission "roster.edit"
+copy :: Server Week
+copy = do
+  first <- monday
+  full <- has ("SELECT 1 FROM shifts s WHERE " <> inWeek) [Db.p first]
+  when full $ fail' 422 "There are shifts in this week already."
+  n <- Db.exec "INSERT INTO shifts (user_id, department_id, day, starts, ends, rest, published) SELECT (SELECT u.id FROM users u WHERE u.id = s.user_id AND u.active AND NOT EXISTS (SELECT 1 FROM leave l WHERE l.user_id = u.id AND l.status = 'granted' AND date(s.day, '+7 days') BETWEEN l.first AND l.last)), s.department_id, date(s.day, '+7 days'), s.starts, s.ends, s.rest, 0 FROM shifts s WHERE s.day >= date(?1, '-7 days') AND s.day < ?1" [Db.p first]
+  when (n == 0) $ fail' 422 "The week before is empty."
+  note ("copied " <> tshow n <> " shifts to the week of " <> first)
+  changed
+
+data Line = Line { day, starts, ends :: Text, rest :: Int, department :: Text, name :: Maybe Text, published :: Bool, notes :: Text }
+
+-- @Route "GET" "/week.csv"
+-- @Permission "roster.edit"
+csv :: Server ()
+csv = do
+  first <- monday
+  rows <- Db.query ("SELECT s.day, s.starts, s.ends, s.rest, d.name AS department, u.name, s.published, s.notes FROM shifts s JOIN departments d ON d.id = s.department_id LEFT JOIN users u ON u.id = s.user_id WHERE " <> inWeek <> " ORDER BY s.day, s.starts") [Db.p first] :: Server [Line]
+  Http.respondCsv "week.csv" rows
+
+data Free = Free { departmentId :: Int, day, starts, ends :: Text }
+
+-- A free shift of one's own department, taken by oneself only
+-- @Rpc
+-- @Auth
+claim :: Int -> Server Week
+claim i = do
+  user <- me
+  own <- Db.value "SELECT department_id FROM users WHERE id = ?" [Db.p user] :: Server Int
+  s <- Db.one "SELECT * FROM shifts WHERE id = ? AND user_id IS NULL AND published" [Db.p i] >>= maybe (fail' 404 "Somebody else was faster.") pure
+  when ((s :: Free).departmentId /= own) $ fail' 403 "This shift is in another department."
+  why <- against 0 user s.day s.starts s.ends
+  unlessAgainst (T.replace "This person has" "You have" (T.replace "This person is" "You are" why))
+  n <- Db.exec "UPDATE shifts SET user_id = ? WHERE id = ? AND user_id IS NULL" [Db.p user, Db.p i]
+  when (n /= 1) $ fail' 404 "Somebody else was faster."
+  changed
+
+-- ---- Leave ----
+
+data Request = Request { id :: Int, first, last, kind, reason, status, name :: Text, own :: Bool, decidedBy :: Maybe Text } deriving (Show, Eq)
+
+-- One's own requests; those of all for who decides about them
+-- @Rpc
+-- @Auth
+requests :: Server [Request]
+requests = do
+  user <- me
+  all' <- Auth.isAllowed "leave.decide"
+  Db.query "SELECT l.id, l.first, l.last, l.kind, l.reason, l.status, u.name, l.user_id = ?1 AS own, d.name AS decided_by FROM leave l JOIN users u ON u.id = l.user_id LEFT JOIN users d ON d.id = l.decided_by WHERE l.user_id = ?1 OR ?2 ORDER BY l.status = 'asked' DESC, l.first DESC" [Db.p user, Db.p all']
+
+-- @Rpc
+-- @Auth
+-- @RateLimit 10 60
+ask :: Text -> Text -> Text -> Text -> Server [Request]
+ask first last kind reason = do
+  unless (kind `elem` ["holiday", "sick", "other"]) $ fail' 422 "What kind of leave?"
+  good <- has "SELECT 1 WHERE date(?1, '+0 days') = ?1 AND date(?2, '+0 days') = ?2 AND ?1 <= ?2 AND ?1 >= date('now')" [Db.p first, Db.p last]
+  unless good $ fail' 422 "From which day to which, from today on?"
+  when (T.length reason > 500) $ fail' 422 "A shorter reason, please."
+  user <- me
+  _ <- Db.insert "INSERT INTO leave (user_id, first, last, kind, reason) VALUES (?, ?, ?, ?, ?)" [Db.p user, Db.p first, Db.p last, Db.p kind, Db.p (T.strip reason)]
+  requests
+
+-- @Rpc
+-- @Permission "leave.decide" label="Decide about leave" group="Roster"
+decide :: Int -> Bool -> Server [Request]
+decide i yes = do
+  user <- me
+  own <- has "SELECT 1 FROM leave WHERE id = ? AND user_id = ?" [Db.p i, Db.p user]
+  when own $ fail' 403 "Not your own leave. Ask a colleague."
+  n <- Db.exec "UPDATE leave SET status = ?, decided_by = ? WHERE id = ? AND status = 'asked'" [Db.p (if yes then "granted" else "refused" :: Text), Db.p user, Db.p i]
+  when (n /= 1) $ fail' 404 "This is decided already."
+  -- shifts in that time are free again
+  when yes $ void $ Db.exec "UPDATE shifts SET user_id = NULL WHERE user_id = (SELECT user_id FROM leave WHERE id = ?1) AND day BETWEEN (SELECT first FROM leave WHERE id = ?1) AND (SELECT last FROM leave WHERE id = ?1)" [Db.p i]
+  note ((if yes then "granted leave " else "refused leave ") <> tshow i)
+  Live.publish "roster" ()
+  requests

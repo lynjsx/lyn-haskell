@@ -1,0 +1,139 @@
+import App.Accounts (me)
+import App.Roster
+import qualified App.Pay as Pay
+
+data Department = Department { id :: Int, name :: Text }
+
+-- What stands in the window for a shift
+written :: Event -> ShiftForm
+written e = ShiftForm
+  { id = number "id", userId = number "user", departmentId = number "department", day = text "day", starts = text "starts", ends = text "ends"
+  , rest = number "rest", published = text "published" == "on", notes = text "notes" }
+  where text name = formValue name e
+        number name = fromMaybe 0 (readText (text name))
+
+ofShift :: Shift -> ShiftForm
+ofShift s = ShiftForm { id = s.id, userId = s.userId, departmentId = s.departmentId, day = s.day, starts = s.starts, ends = s.ends, rest = s.rest, published = s.published, notes = s.notes }
+
+fresh :: Int -> Int -> Text -> ShiftForm
+fresh user department day = ShiftForm { id = 0, userId = user, departmentId = department, day = day, starts = "09:00", ends = "17:00", rest = 30, published = False, notes = "" }
+
+-- @Page "/"
+-- @Auth
+index :: Component
+index = do
+  Page.title "The week"
+  may <- Auth.isAllowed "roster.edit"
+  mine <- me
+  own <- Db.value "SELECT department_id FROM users WHERE id = ?" [Db.p mine] :: Server Int
+  departments <- Db.query "SELECT id, name FROM departments ORDER BY id" [] :: Server [Department]
+
+  plan <- liveFrom "roster" week
+  form <- state (Nothing :: Maybe ShiftForm)
+  only <- state (0 :: Int)
+  warning <- state ""
+  said <- state ""
+
+  let monday' = maybe "" (.day) (listToMaybe plan.days)
+      people = [ u | u <- plan.people, only == 0 || u.departmentId == only ]
+      free = [ s | s <- plan.shifts, s.userId == 0, only == 0 || s.departmentId == only ]
+      chip on = if on then "chip active" else "chip" :: Text
+      pick f = do
+        warning =: ""
+        form =: Just f
+      -- what stands against a shift is said while one writes it
+      weigh f = do
+        form =: Just f
+        warning =: check f
+      close = form =: Nothing
+  return
+    <div class="page">
+      <header class="page-head">
+        <div class="week-nav">
+          <button type="button" class="btn btn-sm btn-ghost" onClick={plan =: turn (-1)}>← Before</button>
+          <h1 class="week-title">Week of {monday'}</h1>
+          <button type="button" class="btn btn-sm btn-ghost" onClick={plan =: turn 1}>Next →</button>
+          <button type="button" class="btn btn-sm btn-ghost" onClick={plan =: turn 0}>This week</button>
+        </div>
+        <div class="head-actions">
+          {if may then
+            <>
+              <a class="btn btn-ghost" href="/week.csv" data-reload>CSV</a>
+              <button type="button" class="btn btn-ghost" title="As drafts" onClick={plan =: copy}>Copy the week before</button>
+              <button type="button" class="btn btn-ghost" title="Free shifts go to who has time" onClick={do { _ <- Pay.fill; said =: "The free shifts find somebody in a moment. See Wages." }}>Fill</button>
+              <button type="button" class="btn btn-ghost" onClick={plan =: publish}>Publish the week</button>
+              <button type="button" class="btn btn-primary" onClick={pick (fresh 0 1 monday')}>New shift</button>
+            </> else mempty}
+        </div>
+      </header>
+      {if T.null said then mempty else <p class="alert alert-ok">{said}</p>}
+      <section class="kpi-strip">
+        <div class="kpi-card"><div class="kpi-label">Shifts</div><div class="kpi-val">{length plan.shifts}</div><div class="kpi-sub">{length (filter (not . (.published)) plan.shifts)} not published</div></div>
+        <div class="kpi-card"><div class="kpi-label">Free</div><div class="kpi-val">{length [ s | s <- plan.shifts, s.userId == 0 ]}</div></div>
+        {case plan.cost of { Nothing -> mempty; Just c -> <div class="kpi-card"><div class="kpi-label">Wages</div><div class="kpi-val">{formatMoney c}</div></div> }}
+      </section>
+      <div class="toolbar"><div class="dept-pills">
+        <button type="button" class={chip (only == 0)} onClick={only =: 0}>All</button>
+        {[ <button type="button" class={chip (only == d.id)} onClick={only =: d.id}>{d.name}</button> | d <- departments ]}
+      </div></div>
+      <div class="roster-wrap"><table class="roster-table">
+        <thead><tr><th class="col-emp">Who</th>{[ <th class="col-day"><span class="day-dow">{d.name}</span> {d.day}</th> | d <- plan.days ]}</tr></thead>
+        <tbody>
+          <tr class="open-row"><td class="emp-cell"><strong>Free shifts</strong></td>
+            {[ <td class="shift-cell">
+                 {[ <div key={s.id} class="shift-pill shift-open" style={"border-left-color: " <> s.color}>
+                      <span class="shift-time">{s.starts}-{s.ends}</span> {s.department}
+                      {if may then <button type="button" class="mini-btn" onClick={pick (ofShift s)}>Change</button> else mempty}
+                      {if not may && s.departmentId == own then <button type="button" class="mini-claim" onClick={plan =: claim s.id}>Take it</button> else mempty}
+                    </div> | s <- free, s.day == d.day ]}
+               </td> | d <- plan.days ]}
+          </tr>
+          {if may then
+            <tr class="coverage-row"><td class="emp-cell"><strong>Who is missing</strong></td>
+              {[ <td class="shift-cell">
+                   {[ <div class="small text-warn">{g.name} {g.there}/{g.people}</div> | g <- plan.gaps, g.n == n, g.there < g.people, only == 0 || g.id == only ]}
+                 </td> | (n, _) <- zip [0 ..] plan.days ]}
+            </tr> else mempty}
+          {[ <tr key={u.id}>
+               <td class="emp-cell">
+                 <div class="emp-top"><span class="dot" style={"background: " <> u.color}></span><strong>{u.name}</strong></div>
+                 <div class="small muted">{u.title}</div>
+                 <div class={if u.hours > fromIntegral u.maxHours then "small text-danger" else "small"}>{u.hours} of {u.maxHours} h</div>
+               </td>
+               {[ <td class="shift-cell">
+                    {[ <div class="off-pill">Leave</div> | l <- plan.leave, l.userId == u.id, l.first <= d.day, l.last >= d.day ]}
+                    {[ <div key={s.id} class={if s.published then "shift-pill" else "shift-pill shift-draft"} style={"border-left-color: " <> s.color} title={s.notes} onClick={when may (pick (ofShift s))}>
+                         <span class="shift-time">{s.starts}-{s.ends}</span>{if s.published then "" else " draft"}
+                         {if not may && u.id == mine then <a class="mini-btn" href={"/swaps?shift=" <> tshow s.id}>Swap</a> else mempty}
+                       </div> | s <- plan.shifts, s.userId == u.id, s.day == d.day ]}
+                    {if may then <button type="button" class="cell-add" title="Add a shift" onClick={pick (fresh u.id u.departmentId d.day)}>+</button> else mempty}
+                  </td> | d <- plan.days ]}
+             </tr> | u <- people ]}
+        </tbody>
+      </table></div>
+
+      {case form of
+        Nothing -> mempty
+        Just f ->
+          <div class="modal-backdrop"><div class="modal-card" role="dialog" aria-modal="true" aria-label="A shift" onKeyDown={\e -> when (eventKey e == "Escape") close}>
+            <div class="modal-head"><h2>{if f.id == 0 then "New shift" else "Change the shift"}</h2><button type="button" class="btn btn-sm btn-ghost" aria-label="Close" onClick={close}>×</button></div>
+            <form class="stack" onInput={\e -> weigh (written e)} onSubmit={\e -> do { plan =: save (written e); close }}>
+              <input type="hidden" name="id" value={f.id} />
+              <div class="form-grid">
+                <label class="field"><span>Who</span><select name="user" value={f.userId}><option value="0">nobody yet</option>{[ <option value={u.id}>{u.name}</option> | u <- plan.people ]}</select></label>
+                <label class="field"><span>Department</span><select name="department" value={f.departmentId}>{[ <option value={d.id}>{d.name}</option> | d <- departments ]}</select></label>
+                <label class="field"><span>Day</span><input type="date" name="day" value={f.day} required /></label>
+                <label class="field"><span>Rest, minutes</span><input type="number" name="rest" min="0" max="180" value={f.rest} /></label>
+                <label class="field"><span>From</span><input type="time" name="starts" value={f.starts} required /></label>
+                <label class="field"><span>To</span><input type="time" name="ends" value={f.ends} required /></label>
+              </div>
+              <label class="field"><span>Notes</span><input name="notes" value={f.notes} /></label>
+              <label><input type="checkbox" name="published" checked={f.published} /> Everybody sees it</label>
+              {if T.null warning then mempty else <p class="alert alert-warn" role="status">{warning}</p>}
+              <div class="modal-foot">
+                {if f.id == 0 then mempty else <button type="button" class="btn btn-danger" onClick={do { sure <- confirm "Delete this shift?"; when sure (plan =: remove f.id >> close) }}>Delete</button>}
+                <button type="submit" class="btn btn-primary">Save</button>
+              </div>
+            </form>
+          </div></div>}
+    </div>

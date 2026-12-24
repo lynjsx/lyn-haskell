@@ -1,0 +1,89 @@
+import App.Roster (Request (..), ask, decide, requests)
+import qualified App.Swaps as Swaps
+import App.Swaps (Swaps (..), Swap (..), Mine (..), Colleague (..))
+
+pill :: Text -> Html
+pill status = <span class={"pill " <> kind}>{status}</span>
+  where kind | status `elem` ["granted", "done"] = "pill-ok"
+             | status == "refused" = "pill-danger"
+             | otherwise = "pill-warn"
+
+-- @Page "/leave"
+-- @Auth
+leavePage :: Component
+leavePage = do
+  Page.title "Leave"
+  may <- Auth.isAllowed "leave.decide"
+  asked <- liveFrom "roster" requests
+  first <- state ""
+  last <- state ""
+  kind <- state "holiday"
+  reason <- state ""
+  return
+    <div class="page">
+      <header class="page-head"><h1>Leave</h1></header>
+      <section class="panel">
+        <form class="stack" onSubmit={do { asked =: ask first last kind reason; reason =: "" }}>
+          <div class="form-grid">
+            <label class="field"><span>From</span><input type="date" value={first} onInput={\e -> first =: targetValue e} required /></label>
+            <label class="field"><span>To</span><input type="date" value={last} onInput={\e -> last =: targetValue e} required /></label>
+            <label class="field"><span>Kind</span><select value={kind} onChange={\e -> kind =: targetValue e}><option value="holiday">Holiday</option><option value="sick">Sick</option><option value="other">Something else</option></select></label>
+          </div>
+          <label class="field"><span>Reason</span><input value={reason} onInput={\e -> reason =: targetValue e} /></label>
+          <button type="submit" class="btn btn-primary">Ask for it</button>
+        </form>
+      </section>
+      <div class="req-list">
+        {[ <section key={r.id} class="req-card">
+             <div class="row-between"><strong>{r.name}</strong>{pill r.status}</div>
+             <p>{r.first} to {r.last}, {r.kind}</p><p class="req-reason">{r.reason}</p>
+             {if may && not r.own && r.status == "asked" then
+               <div class="row-gap">
+                 <button type="button" class="btn btn-sm btn-primary" onClick={asked =: decide r.id True}>Grant</button>
+                 <button type="button" class="btn btn-sm btn-ghost" onClick={asked =: decide r.id False}>Refuse</button>
+               </div> else mempty}
+           </section> | r <- asked ]}
+      </div>
+    </div>
+
+-- @Page "/swaps"
+-- @Auth
+swapPage :: Component
+swapPage = do
+  Page.title "Swaps"
+  may <- Auth.isAllowed "swaps.decide"
+  chosen <- Http.query "shift"
+  see <- liveFrom "roster" Swaps.list
+  shift <- state (fromMaybe 0 (readText chosen) :: Int)
+  to <- state (0 :: Int)
+  reason <- state ""
+  let number e = fromMaybe 0 (readText (targetValue e))
+  return
+    <div class="page">
+      <header class="page-head"><div><h1>Swaps</h1><p class="muted">First the colleague says yes, then a manager</p></div></header>
+      {if null see.shifts then <p class="muted">You have no shift that you could give away.</p> else
+        <section class="panel"><form id="swap" class="stack" onSubmit={do { see =: Swaps.ask shift to reason; reason =: ""; shift =: 0 }}>
+          <div class="form-grid">
+            <label class="field"><span>Your shift</span><select name="shift" value={shift} onChange={\e -> shift =: number e}><option value="0">Which one?</option>{[ <option value={s.id}>{s.day}, {s.starts}-{s.ends}</option> | s <- see.shifts ]}</select></label>
+            <label class="field"><span>To</span><select name="to" value={to} onChange={\e -> to =: number e}><option value="0">To whom?</option>{[ <option value={c.id}>{c.name}</option> | c <- see.colleagues ]}</select></label>
+          </div>
+          <label class="field"><span>Reason</span><input maxlength="300" value={reason} onInput={\e -> reason =: targetValue e} /></label>
+          <button type="submit" class="btn btn-primary" disabled={shift == 0 || to == 0}>Ask</button>
+        </form></section>}
+      <div class="req-list">
+        {[ <section key={w.id} class="req-card">
+             <div class="row-between"><strong>{w.gives} to {w.takes}</strong>{pill w.status}</div>
+             <p>{w.day}, {w.starts}-{w.ends}, {w.department}</p><p class="req-reason">{w.reason}</p>
+             {if w.toMe && w.status == "asked" then
+               <div class="row-gap">
+                 <button type="button" class="btn btn-sm btn-primary" onClick={see =: Swaps.answer w.id True}>I take it</button>
+                 <button type="button" class="btn btn-sm btn-ghost" onClick={see =: Swaps.answer w.id False}>No</button>
+               </div> else mempty}
+             {if may && not w.mine && w.status == "agreed" then
+               <div class="row-gap">
+                 <button type="button" class="btn btn-sm btn-primary" onClick={see =: Swaps.decide w.id True}>Let it happen</button>
+                 <button type="button" class="btn btn-sm btn-ghost" onClick={see =: Swaps.decide w.id False}>Refuse</button>
+               </div> else mempty}
+           </section> | w <- see.swaps ]}
+      </div>
+    </div>

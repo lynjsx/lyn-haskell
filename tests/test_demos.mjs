@@ -22,7 +22,7 @@ async function withAccounts(name, host) {
 }
 
 // A public demo: DEMO_LOGIN=on shows the password of the accounts, and only then
-for (const [name, host] of [['kanban', 'kanban.example']]) {
+for (const [name, host] of [['kanban', 'kanban.example'], ['roster', 'roster.example']]) {
   const dir = example(name), env = { DEMO_PASSWORD: 'the shown word', LYN_JOBS: 'off', APP_ENV: 'production', APP_KEY: 'zq8f3nVx0LwT7pRk2HsYb5JcEu9GmDa1' };
   await run(['migrate', dir], { env });
   let s = await serve(dir, { env });
@@ -217,6 +217,123 @@ for (const [name, host] of [['kanban', 'kanban.example']]) {
   const r = await open(s, '/', { jar: s.jar(rafael) });
   same([r.all('.move-btn, .icon-btn').length, r.errors], [0, []], 'kanban: who only watches has no buttons');
   r.close();
+  await s.stop();
+}
+{ // ---- roster ----
+  const s = await withAccounts('roster', 'roster.example');
+  await s.closed(['/', '/leave', '/swaps', '/people', '/wages'], [['App.Roster.week'], ['App.Roster.check', {}], ['App.Roster.copy'], ['App.Swaps.list'], ['App.Swaps.ask', 1, 4, ''], ['App.Swaps.answer', 1, true], ['App.Swaps.decide', 1, true], ['App.People.list'], ['App.People.save', {}], ['App.People.leave', 4], ['App.People.back', 4, 'x'], ['App.Pay.week'], ['App.Pay.setBudget', 1, 1], ['App.Pay.jobs'], ['App.Pay.fill'], ['App.Pay.export'], ['App.Roster.save', {}], ['App.Roster.claim', 1], ['App.Roster.decide', 1, true]]);
+  const maya = await s.as('maya'), sam = await s.as('sam'), tom = await s.as('tom');
+  const week = await s.say(maya, 'App.Roster.week'), his = await s.say(sam, 'App.Roster.week'), day = i => week.days[i].day;
+  check(week.cost > 0 && his.cost === null && !JSON.stringify(his).includes('wage') && !(await ask(s, '/', { cookie: sam })).text.includes('kpi-label">Wages'), 'roster: wages are for the manager only', his);
+  same([week.shifts.filter(x => !x.published).length, his.shifts.filter(x => !x.published).length, week.people.find(u => u.name === 'Tom Berg').hours], [2, 0, 37.5], 'roster: and so are drafts');
+  same([await s.say(sam, 'App.Roster.save', {}), await s.say(sam, 'App.Roster.decide', 2, true), await s.say(sam, 'App.Roster.publish'), await s.say(sam, 'App.Roster.copy'), await s.say(sam, 'App.Swaps.decide', 1, true), await s.say(sam, 'App.People.save', {}), await s.say(sam, 'App.People.leave', 2), await s.say(sam, 'App.Pay.week'), await s.say(sam, 'App.Pay.export'), (await ask(s, '/wages', { cookie: sam })).status, (await ask(s, '/week.csv', { cookie: sam })).status, (await ask(s, '/_lyn/admin/api/call', { method: 'POST', cookie: sam, body: '{"fn":"App.Pay.people","args":[]}', headers: { 'X-Lyn-Admin': '1', 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.9' } })).status], Array(12).fill(403), 'roster: what staff may not');
+  const shift = o => ({ id: 0, userId: 2, departmentId: 1, day: day(0), starts: '16:00', ends: '18:00', rest: 0, published: false, notes: '', ...o });
+  const why = async o => (await rpc(s, 'App.Roster.save', [shift(o)], { cookie: maya })).json.error;
+  same([await why({ starts: '14:00' }), await why({ userId: 5, day: day(1) }), await why({ day: '2026-02-31' }), await why({ starts: '25:00' }), await why({ departmentId: 9 }), await why({ starts: '14:30', ends: '02:00' })],
+    ['This person has a shift at that time.', 'This person is on leave that day.', 'This needs a day and two times.', 'This needs a day and two times.', 'Which department?', 'This person has a shift at that time.'], 'roster: what stands against a shift');
+  const free = his.shifts.filter(x => !x.userId).map(x => x.id);
+  same([await s.say(tom, 'App.Roster.claim', free[0]), (await s.say(sam, 'App.Roster.claim', free[0])).shifts.find(x => x.id === free[0]).userId, await s.say(sam, 'App.Roster.claim', free[0])], [403, 4, 404], 'roster: a free shift, in one\'s own department, once');
+  const p = await open(s, '/', { jar: s.jar(maya) });
+  const row = n => p.all('tbody tr').find(e => e.textContent.includes(n)), cells = n => [...row(n).querySelectorAll('.shift-cell')].map(e => e.querySelectorAll('.shift-pill').length + (e.querySelector('.off-pill') ? 'L' : ''));
+  same([cells('Tom'), cells('Lea')], [['1', '1', '1', '1', '1', '0', '0'], ['0L', '0L', '0L', '0', '0', '0', '0']], 'roster: the week');
+  await p.click(row('Lea').querySelectorAll('.cell-add')[4]);
+  await p.type('input[type=time]', '10:00');
+  await p.idle(50);
+  same(p.all('[role=status]').length, 0, 'roster: nothing against it');
+  await p.type('.modal-card select', '4');
+  await p.type('.modal-card input[type=time]', '10:01');
+  await p.idle(50);
+  const says = p.text('[role=status]');
+  await p.type('.modal-card select', '5');
+  await p.type('.modal-card input[type=time]', '10:00');
+  await p.idle(50);
+  same([says, p.all('[role=status]').length], ['That makes 34 of 32 hours.', 0], 'roster: what stands against it is said while one writes');
+  await p.submit('.modal-card form');
+  await p.idle(50);
+  same(p.all('.coverage-row .text-warn').length > 3, true, 'roster: who is missing');
+  same([cells('Lea')[4], p.find('.modal-card'), row('Lea').textContent.includes('10:00-17:00 draft')], ['1', null, true], 'roster: a new shift');
+  await p.click(p.all('.head-actions button')[2]);
+  await p.idle(50);
+  same(p.all('.shift-draft').length, 0, 'roster: published');
+  await p.click(p.all('.chip')[2]);
+  same(p.all('tbody tr').map(e => e.querySelector('strong').textContent), ['Free shifts', 'Who is missing', 'Lea Novak', 'Sam Okoye'], 'roster: one department');
+  await p.click(p.all('.week-nav button')[1]);
+  await p.idle(50);
+  same([p.text('.week-title').slice(8), p.all('.shift-pill').length], [(await s.say(maya, 'App.Roster.week')).days[0].day, 0], 'roster: the next week');
+  await p.click(p.all('.head-actions button')[0]);
+  await p.idle(50);
+  await p.click(p.all('.chip')[0]);
+  same([p.all('.shift-pill').length, p.all('.shift-draft').length, (await rpc(s, 'App.Roster.copy', [], { cookie: s.cookie || Object.entries(p.jar).map(x => x.join('=')).join('; ') })).json.error], [14, 13, 'There are shifts in this week already.'], 'roster: a copy of the week before, as drafts');
+  same(p.errors, [], 'roster: no errors');
+  p.close();
+  const l = await open(s, '/leave', { jar: s.jar(tom) });
+  await l.type(l.all('input[type=date]')[0], '2099-05-01');
+  await l.type(l.all('input[type=date]')[1], '2099-05-03');
+  await l.submit('form');
+  await l.idle(50);
+  same([l.all('.req-card strong').map(e => e.textContent), l.all('.req-card button').length, l.errors], [['Tom Berg'], 0, []], 'roster: a request, and only one\'s own');
+  l.close();
+  const all = await s.say(maya, 'App.Roster.requests');
+  same([all.length, (await s.say(maya, 'App.Roster.decide', all.find(r => r.name === 'Tom Berg').id, true)).find(r => r.name === 'Tom Berg').status, (await s.say(tom, 'App.Roster.requests'))[0].decidedBy], [3, 'granted', 'Maya Lin'], 'roster: the manager decides');
+  const nora = await s.as('nora'), no = async (c, fn, ...args) => (await rpc(s, fn, args, { cookie: c })).json.error;
+  const own = (await s.say(maya, 'App.Roster.ask', '2099-06-01', '2099-06-02', 'other', '')).find(r => r.name === 'Maya Lin');
+  same([own.kind, await no(maya, 'App.Roster.decide', own.id, true), (await s.say(nora, 'App.Roster.decide', own.id, false)).find(r => r.id === own.id).status, await no(tom, 'App.Roster.ask', '2099-06-02', '2099-06-01', 'sick', ''), await no(tom, 'App.Roster.ask', '2099-06-01', '2099-06-02', 'x', '')], ['other', 'Not your own leave. Ask a colleague.', 'refused', 'From which day to which, from today on?', 'What kind of leave?'], 'roster: nobody decides about the own leave');
+  // ---- swaps: a shift of tomorrow, whatever day it is
+  const soon = (0, new Date(Date.now() + 864e5 * 2).toISOString().slice(0, 10));
+  const put = o => s.say(maya, 'App.Roster.save', { id: 0, userId: 4, departmentId: 2, day: soon, starts: '21:00', ends: '22:00', rest: 0, published: true, notes: '', ...o });
+  await put({}); await put({ userId: 5, starts: '23:00', ends: '23:30' });
+  const mine = (await s.say(sam, 'App.Swaps.list')).shifts.find(x => x.starts === '21:00'), lea = await s.as('lea'), hers = (await s.say(lea, 'App.Swaps.list')).shifts.find(x => x.starts === '23:00');
+  same([await no(sam, 'App.Swaps.ask', hers.id, 5, ''), await no(sam, 'App.Swaps.ask', mine.id, 2, ''), await no(sam, 'App.Swaps.ask', mine.id, 4, '')], ["This isn't a shift of yours that is still to come.", 'Which colleague of this department?', 'Which colleague of this department?'], 'roster: what cannot be given away');
+  const w = await open(s, `/swaps?shift=${mine.id}`, { jar: s.jar(sam) });
+  await w.type('select[name=to]', '5');
+  await w.type('#swap input', 'A concert');
+  await w.submit('#swap');
+  await w.idle(50);
+  same([w.all('.req-card strong').map(e => e.textContent), w.text('.req-reason'), w.all('.req-card button').length, w.errors], [['Sam Okoye to Lea Novak'], 'A concert', 0, []], 'roster: a swap is asked for');
+  w.close();
+  const id = (await s.say(lea, 'App.Swaps.list')).swaps[0].id;
+  same([await no(sam, 'App.Swaps.answer', id, true), await no(maya, 'App.Swaps.decide', id, true), (await s.say(tom, 'App.Swaps.list')).swaps, (await s.say(lea, 'App.Swaps.answer', id, true)).swaps[0].status], ['Nobody asks you for this.', "This is decided already, or the colleague hasn't said yes.", [], 'agreed'], 'roster: first the colleague');
+  const o = await open(s, '/swaps', { jar: s.jar(maya) });
+  await o.click('.req-card button');
+  await o.idle(50);
+  same([o.text('.req-card .pill'), (await s.say(lea, 'App.Swaps.list')).shifts.some(x => x.id === mine.id), (await s.say(sam, 'App.Swaps.list')).shifts.some(x => x.id === mine.id), o.errors], ['done', true, false, []], 'roster: then a manager');
+  o.close();
+  // ---- people
+  const seen = await s.say(sam, 'App.People.list'), page = await ask(s, '/people', { cookie: sam });
+  same([seen.length, seen.every(u => u.wage === null && u.email === null && u.maxHours === null), page.text.includes('@roster.example'), page.text.includes('wage_cents')], [6, true, false, false], 'roster: people without their wages');
+  const e = await open(s, '/people', { jar: s.jar(maya) });
+  await e.click('.page-head button');
+  for (const [k, v] of [['name', 'Ada Lund'], ['email', 'Ada@roster.example'], ['wage', '20.55'], ['password', 'only for this test']]) await e.type(`.modal-card input[name=${k}]`, v);
+  await e.submit('.modal-card form');
+  await e.idle(50);
+  await e.type('.search-input', 'ada');
+  same([e.all('.staff-card').length, e.text('.staff-card .staff-stats'), e.errors], [1, '20.55 an hour 40 h a week', []], 'roster: somebody new');
+  e.close();
+  const ada = await s.as('ada'), person = (await s.say(maya, 'App.People.list')).find(u => u.name === 'Ada Lund'), boss = (await s.say(maya, 'App.People.list')).find(u => u.name === 'Maya Lin');
+  same([(await s.say(ada, 'App.Roster.week')).cost, await no(maya, 'App.People.save', { ...boss, wage: 99 }), await no(maya, 'App.People.save', { ...person, email: 'sam@roster.example' }), await no(maya, 'App.People.save', { ...person, wage: 1001 }), await no(maya, 'App.People.save', { ...person, id: 0, email: 'b@c.d', password: 'short' }), await no(maya, 'App.People.leave', 1)],
+    [null, 'Not your own wage or role. Ask a colleague.', 'This address is taken.', 'A wage up to 1000 an hour, and 1 to 60 hours a week.', 'The password needs 10 characters or more.', 'Not yourself.'], 'roster: what a manager may not');
+  await put({ userId: person.id, departmentId: 1, starts: '20:00', ends: '20:30' });
+  await s.say(maya, 'App.People.leave', person.id);
+  same([await s.say(ada, 'App.Roster.week'), await s.as('ada'), (await s.say(maya, 'App.Roster.week')).people.length, await no(maya, 'App.Roster.save', shift({ userId: person.id, day: soon })), (await s.say(maya, 'App.People.back', person.id, 'another password')).find(u => u.id === person.id).active, (await s.as('ada', 'another password')) !== ''], [401, '', 6, "This person doesn't work here any more.", true, true], 'roster: who has left is out at once');
+  // ---- wages, and jobs
+  const wages = await s.say(maya, 'App.Pay.week');
+  same([wages.departments.map(d => d.budget), (await s.say(maya, 'App.Roster.week')).cost, await no(maya, 'App.Pay.setBudget', 1, -1), (await s.say(maya, 'App.Pay.setBudget', 1, 10.5)).departments[0].budget], [[420000, 90000], wages.departments.reduce((n, d) => n + d.cost, 0), 'An amount from 0 to 1,000,000, please.', 1050], 'roster: wages');
+  await put({ userId: 0, starts: '05:00', ends: '06:00' });
+  const later = await s.as('maya'), there = async () => (await s.say(later, 'App.Roster.week')).shifts.find(x => x.starts === '05:00');
+  if (!await there()) await s.say(later, 'App.Roster.turn', 1);
+  await s.say(later, 'App.Pay.fill');
+  await s.say(later, 'App.Pay.export');
+  const work = await run(['queue:work', s.dir, '--once']);
+  const jobs = await s.say(later, 'App.Pay.jobs');
+  same([work.code, jobs.map(j => [j.kind, j.status, j.progress]), /free shifts have somebody/.test(jobs[1].result), [4, 5].includes((await there()).userId), await s.say(nora, 'App.Pay.jobs')], [0, [['wages', 'completed', 100], ['fill', 'completed', 100]], true, true, []], 'roster: free shifts find somebody');
+  const file = await ask(s, `/wages/${jobs[0].id}`, { cookie: later });
+  same([file.status, file.text.split('\r\n')[0], file.text.includes('"Sam Okoye"') || file.text.includes('"Lea Novak"'), (await ask(s, `/wages/${jobs[0].id}`, { cookie: nora })).status, (await ask(s, `/wages/${jobs[1].id}`, { cookie: later })).status], [200, 'name,department,hours,over,wage,pay', true, 404, 404], 'roster: the export is for who asked');
+  for (const u of ['/', '/leave', '/swaps', '/people', '/wages']) for (const [n, c] of Object.entries({ later, sam })) {
+    if ((await ask(s, u, { cookie: c })).status === 403) continue;
+    const x = await open(s, u, { jar: s.jar(c) });
+    same([x.all('h1').length, x.errors], [1, []], `roster: ${u} for ${n}`);
+    x.close();
+  }
   await s.stop();
 }
 done('demos');

@@ -1,0 +1,76 @@
+module App.People where
+
+import App.Accounts (me)
+import App.Roster (note)
+
+-- Wages and limits are for who may see wages; for others they aren't even in the answer
+data Someone = Someone
+  { id :: Int, name, title, skills :: Text, active :: Bool, departmentId :: Int, department, color :: Text
+  , email, role :: Maybe Text, wage :: Maybe Double, wageText :: Maybe Text, maxHours :: Maybe Int } deriving (Show, Eq)
+
+-- A new one has the id 0, and a first password
+data PersonForm = PersonForm { id :: Int, name, email, title :: Text, departmentId :: Int, role :: Text, wage :: Double, maxHours :: Int, skills :: Text, password :: Maybe Text }
+
+-- @Rpc
+-- @Auth
+list :: Server [Someone]
+list = do
+  see <- Auth.isAllowed "wages.see"
+  Db.query "SELECT u.id, u.name, u.title, u.skills, u.active, u.department_id, d.name AS department, d.color, CASE WHEN ?1 THEN u.email END AS email, CASE WHEN ?1 THEN u.role END AS role, CASE WHEN ?1 THEN u.wage_cents / 100.0 END AS wage, CASE WHEN ?1 THEN printf('%.2f', u.wage_cents / 100.0) END AS wage_text, CASE WHEN ?1 THEN u.max_hours END AS max_hours FROM users u JOIN departments d ON d.id = u.department_id WHERE u.active OR ?1 ORDER BY u.active DESC, u.name" [Db.p see]
+
+changed :: Text -> Server [Someone]
+changed what = note what >> Live.publish "roster" () >> list
+
+goodPassword :: Text -> Server Text
+goodPassword password = do
+  when (T.length password < 10) $ fail' 422 "The password needs 10 characters or more."
+  Auth.hashPassword password
+
+data Was = Was { role :: Text, wageCents :: Int }
+
+-- @Rpc
+-- @Permission "people.edit" label="Change who works here" group="Roster"
+save :: PersonForm -> Server [Someone]
+save form = do
+  user <- me
+  let name = T.strip form.name
+      email = T.toLower (T.strip form.email)
+      skills = T.strip form.skills
+      wage = floor (form.wage * 100 + 0.5) :: Int
+  when (T.null name || T.length name > 100 || T.length email > 200 || not ("@" `T.isInfixOf` email) || T.length skills > 200) $ fail' 422 "A name and an address, please."
+  when (form.role `notElem` ["staff", "manager"] || not (form.wage >= 0 && form.wage <= 1000) || form.maxHours < 1 || form.maxHours > 60) $ fail' 422 "A wage up to 1000 an hour, and 1 to 60 hours a week."
+  department <- Db.value "SELECT COUNT(*) FROM departments WHERE id = ?" [Db.p form.departmentId] :: Server Int
+  when (department == 0) $ fail' 422 "Which department?"
+  taken <- Db.value "SELECT COUNT(*) FROM users WHERE email = ? AND id <> ?" [Db.p email, Db.p form.id] :: Server Int
+  when (taken > 0) $ fail' 422 "This address is taken."
+  let values = [Db.p name, Db.p email, Db.p (T.strip form.title), Db.p form.departmentId, Db.p form.role, Db.p wage, Db.p form.maxHours, Db.p skills]
+  if form.id == 0 then do
+    hash <- goodPassword (fromMaybe "" form.password)
+    _ <- Db.insert "INSERT INTO users (name, email, title, department_id, role, wage_cents, max_hours, skills, password_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)" (values ++ [Db.p hash])
+    changed ("added " <> name)
+  else do
+    was <- Db.one "SELECT role, wage_cents FROM users WHERE id = ?" [Db.p form.id] >>= maybe (fail' 404 "This person is gone.") pure
+    when (form.id == user && ((was :: Was).wageCents /= wage || was.role /= form.role)) $ fail' 403 "Not your own wage or role. Ask a colleague."
+    _ <- Db.exec "UPDATE users SET name = ?, email = ?, title = ?, department_id = ?, role = ?, wage_cents = ?, max_hours = ?, skills = ? WHERE id = ?" (values ++ [Db.p form.id])
+    changed ("changed " <> name)
+
+-- Without a password that fits, every session ends and nobody signs in. Shifts that are to come are free again
+-- @Rpc
+-- @Permission "people.edit"
+leave :: Int -> Server [Someone]
+leave i = do
+  user <- me
+  when (i == user) $ fail' 403 "Not yourself."
+  n <- Db.exec "UPDATE users SET active = 0, password_hash = '-' WHERE id = ? AND active" [Db.p i]
+  when (n /= 1) $ fail' 404 "This person is gone."
+  _ <- Db.exec "UPDATE shifts SET user_id = NULL WHERE user_id = ? AND day >= date('now')" [Db.p i]
+  changed ("person " <> tshow i <> " left")
+
+-- @Rpc
+-- @Permission "people.edit"
+back :: Int -> Text -> Server [Someone]
+back i password = do
+  hash <- goodPassword password
+  n <- Db.exec "UPDATE users SET active = 1, password_hash = ? WHERE id = ? AND NOT active" [Db.p hash, Db.p i]
+  when (n /= 1) $ fail' 404 "This person is here."
+  changed ("person " <> tshow i <> " is back")

@@ -30,12 +30,12 @@ import Language.Haskell.Syntax.Basic (FieldLabelString (..))
 
 data Info = Info
   { comps :: Map (String, String) Bool       -- ^ components, and whether only some may see them
-  , rpcs :: Set (String, String)             -- ^ what the browser may call
+  , rpcs :: Map (String, String) Int         -- ^ what the browser may call, and how many values it takes
   , handlers :: Map (String, String) Int     -- ^ functions that end with Handler, and how many values they take
   }
 
 noInfo :: Info
-noInfo = Info Map.empty Set.empty Map.empty
+noInfo = Info Map.empty Map.empty Map.empty
 
 type E = LHsExpr GhcRn
 
@@ -323,7 +323,7 @@ stmts env (L l s : rest) = case s of
             build "contextAt" [str le (occ n)] [k, a]
         | isL ["live"] h, [k, a] <- as = Just (build "liveAt" [str le (occ n)] [k, a])
         | isL ["liveFrom"] h, [k, a] <- as = Just $ case spine a of
-            (L _ (HsVar _ (L _ fnm)), args) | Set.member (modOf fnm, occ fnm) env.info.rpcs -> do
+            (L _ (HsVar _ (L _ fnm)), args) | Map.member (modOf fnm, occ fnm) env.info.rpcs -> do
               unless (null args) $ bad (getLocA a) "LIVE" "liveFrom asks the function again without values: give it a function that takes none"
               build "liveFromAt" [str le (occ n), str le (modOf fnm ++ "." ++ occ fnm)] [k, a]
             _ -> do
@@ -614,11 +614,13 @@ browser env = walk one
     isRpcName _ = False
     rpc e = case spine e of
       (h, [a]) | isL ["call"] h -> rpc a
-      (L _ (HsVar _ (L _ n)), as) | Set.member (modOf n, occ n) env.info.rpcs -> Just (n, as)
+      (L _ (HsVar _ (L _ n)), as) | Map.member (modOf n, occ n) env.info.rpcs -> Just (n, as)
       _ -> Nothing
     ask n as = do
       as' <- mapM (browser env) as
-      ns <- forM (zip [1 :: Int ..] as) (\(i, _) -> fresh ("a" ++ show i))
+      -- forM_ ids remove: what is still to come is awaited
+      let more = max (length as) (Map.findWithDefault 0 (modOf n, occ n) env.info.rpcs)
+      ns <- forM [1 .. more] (\i -> fresh ("a" ++ show i))
       let l = noSrcSpanA
       f <- fnE env l "callAs"
       w <- fnE env l "wire"

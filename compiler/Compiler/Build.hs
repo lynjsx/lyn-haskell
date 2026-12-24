@@ -81,7 +81,7 @@ build h mode app job run
       begun <- getCurrentTime
       let out = outOf mode app.config
           info = Info { comps = Map.fromList [ ((m.name, f.name), needsGuard f) | m <- app.modules, f <- m.funs, isComponent f ]
-                      , rpcs = Set.fromList [ (m.name, f.name) | m <- app.modules, f <- m.funs, isRpc f ]
+                      , rpcs = Map.fromList [ ((m.name, f.name), length f.paramTypes) | m <- app.modules, f <- m.funs, isRpc f ]
                       , handlers = Map.fromList [ ((m.name, f.name), length f.paramTypes) | m <- app.modules, f <- m.funs, "Handler" `isPrefixOf` f.result ] }
           sources = [ (job.srcDir </> modPath m.name, m.generated ++ "-- " ++ stamp ++ "\n") | m <- app.modules ]
           stamp = hashOf (toolVersion ++ show (Map.toList info.comps, info.rpcs, info.handlers))
