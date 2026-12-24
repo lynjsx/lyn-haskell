@@ -7,3 +7,8 @@ node_modules/
 *.hi
 *.dyn_o
 *.dyn_hi
+.DS_Store
+.env
+/examples/*/database/*.sqlite*
+/examples/*/storage/
+/examples/*/build/

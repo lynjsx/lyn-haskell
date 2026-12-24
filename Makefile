@@ -2,7 +2,7 @@
 # the command lynh are Haskell (compiler/), and so is what apps import (lib/).
 CC        ?= cc
 GHC       ?= ghc
-GHC_PKG   ?= ghc-pkg
+GHC_PKG   ?= $(dir $(shell command -v $(GHC)))ghc-pkg
 SDK_INC   := $(shell xcrun --show-sdk-path 2>/dev/null)/usr/include
 CFLAGS    := -O2 -std=c11 -Wall -Wextra -Wno-unused-parameter -Ihost $(if $(wildcard $(SDK_INC)/sqlite3.h),-I$(SDK_INC),)
 LDFLAGS   := -lsqlite3 -lm -lpthread
