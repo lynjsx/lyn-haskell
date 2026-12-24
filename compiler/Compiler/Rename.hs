@@ -609,17 +609,21 @@ plainLets = go
 
 -- | Can this hold at all? What state decides, can. The server works the rest out before it sends a value.
 possible :: Env -> Known -> SrcSpanAnnA -> Cond -> TcM E
-possible env known0 l = cond (8 :: Int) []
+possible env known0 l start = do
+  left <- liftIO (newIORef (400 :: Int))
+  -- lets of lets of lets, each used twice, would grow without an end. What isn't worked out counts as possible
+  let spend k = liftIO (atomicModifyIORef' left (\n -> (n - 1, n > 0))) >>= \ok -> if ok then k else pure yes'
+  cond spend (12 :: Int) [] start
   where
     yes' = bool l True
-    -- deep: lets of lets of lets, each used twice, would grow without an end. What isn't worked out counts as possible
-    cond deep seen = \case
-      Cond p c -> go deep p c
+    cond :: (TcM E -> TcM E) -> Int -> [Name] -> Cond -> TcM E
+    cond spend deep seen = \case
+      Cond p c -> spend (go deep p c)
       RowsOf _ -> pure yes'
       Needed ns
         | deep == 0 || any (`elem` seen) ns -> pure yes'
-        | uses <- concatMap known0.usesOf ns -> if length uses > 6 || any null uses then pure yes'
-            else disj l <$> mapM (fmap (conj l) . mapM (cond (deep - 1) (ns ++ seen)) . reverse) uses
+        | uses <- distinct (concatMap known0.usesOf ns) -> if any (all isMark) uses then pure yes'
+            else disj l <$> mapM (fmap (conj l) . mapM (cond spend (deep - 1) (ns ++ seen)) . reverse) uses
       Pat s m | here' s, GRHSs {} <- m_grhss (unLoc m) -> do
                   s' <- serverE env s
                   let L ml mt = m
@@ -627,6 +631,15 @@ possible env known0 l = cond (8 :: Int) []
                       no = mkSimpleMatch CaseAlt [noLocA (WildPat noExtField)] (bool l False)
                   pure (L l (HsPar noExtField (L l (HsCase CaseAlt s' (mkMatchGroup (Generated OtherExpansion DoPmc) (noLocA [yes, no]))))))
               | otherwise -> pure yes'
+    isMark = \case { RowsOf _ -> True; _ -> False }
+    -- the same conditions once, by where they stand
+    distinct uses = Map.elems (Map.fromList [ (maybe (Left i) Right (mapM place cs), cs) | (i, cs) <- zip [0 :: Int ..] uses ])
+    place = \case
+      Cond p c | RealSrcSpan at _ <- getLocA c -> Just (show p ++ show at)
+      Pat _ m | RealSrcSpan at _ <- getLocA m -> Just ("case" ++ show at)
+      Needed ns -> Just (concatMap (\n -> show (getKey (nameUnique n)) ++ " ") ns)
+      RowsOf _ -> Just ""
+      _ -> Nothing
     here' c = not (moves env c) && all here (used c)
     here n = isJust (nameModule_maybe n) || n `elemNameSet` env.values || isJust (letOf env n)
     go :: Int -> Bool -> E -> TcM E

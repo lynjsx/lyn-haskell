@@ -56,6 +56,8 @@ const CASES = {
   order: back(`<div>{if isJust who then (if (fromJust who).role == "admin" && n > 0 then <b>{secret}</b> else mempty) else mempty}${NEXT}</div>`),
   orderLocal: `let label = secret <> T.pack (show n)\n      him = fromJust who\n  ${back(`<div>{if isJust who then (if him.role == "admin" && n > 0 then <b>{label}</b> else mempty) else mempty}${NEXT}</div>`)}`,
   used: `let label = secret <> T.pack (show n)\n      longer = label <> "!"\n  ${back(`<div>{if admin then <b>{longer}{longer}</b> else mempty}{if n > 0 && admin then <i>{longer}</i> else mempty}${NEXT}</div>`)}`,
+  usedOften: `let label = secret <> T.pack (show n)\n  ${back(`<div>${'{if admin then <b>{label}</b> else mempty}'.repeat(12)}{if admin then <p>${'<i>{label}</i>'.repeat(12)}</p> else mempty}${NEXT}</div>`)}`,
+  chain: `let a1 = secret <> T.pack (show n)\n${[2, 3, 4, 5, 6].map(i => `      a${i} = a${i - 1} <> a${i - 1}\n`).join('')}  ${back(`<div>{n}{if admin then <b>{a6}</b> else mempty}${NEXT}</div>`)}`,
   where: `let label = f n\n        where f x = if on then secret <> T.pack (show x) else "no"\n              on = admin && n > 0\n  ${back(`<div>{label}${NEXT}</div>`)}`,
   // what isn't used of the rows goes out empty, also where that can't be: a number, a list, one of several names
   rowsKinds: `rows <- kinds\n  ${back(`<div>{n}{[ <i key={k.id}>{k.id}{if admin && n > 0 then k.word else ""}</i> | k <- rows, k.id > n ]}{if admin then <b>{secret}</b> else mempty}${NEXT}</div>`)}`,
