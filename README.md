@@ -58,7 +58,7 @@ make
 ./bin/lynh dev my-app
 ```
 
-Then open http://127.0.0.1:8080. `lynh dev` shows a change after a second or two. Apps need this folder and GHC while you
+Then open http://127.0.0.1:8080. `lynh dev` shows a change after a few seconds. Apps need this folder and GHC while you
 develop; `./bin/lynh build my-app` makes a folder with one program that runs without both. `./bin/lynh help` lists the rest.
 
 The tests:
