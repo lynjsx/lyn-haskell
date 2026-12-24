@@ -1,0 +1,9 @@
+/build/
+/bin/
+node_modules/
+.lyn-cache/
+.lyn-data/
+*.o
+*.hi
+*.dyn_o
+*.dyn_hi
