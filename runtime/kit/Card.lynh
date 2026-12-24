@@ -1,0 +1,7 @@
+-- A box with a heading: <Card title="Orders">...</Card>
+card :: Maybe Text -> Html -> Component
+card title children = return
+  <section class="card">
+    {case title of { Just t -> <h3>{t}</h3>; Nothing -> mempty }}
+    {children}
+  </section>

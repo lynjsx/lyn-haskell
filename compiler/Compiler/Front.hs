@@ -21,17 +21,17 @@ data Tok = Tok { pos :: Pos, kind :: Kind, text :: String } deriving (Eq, Show)
 -- | <Row item={i}>: what is given, as Haskell; the compiler puts it in the order of the function's parameters
 data TagUse = TagUse { tagPos :: Pos, tagName :: String, given :: [(String, Pos, String)], inside :: Maybe String }
 
-data Front = Front { toks :: [Tok], body :: String, problems :: [Problem], tags :: [String] }
+data Front = Front { toks :: [Tok], body :: String, problems :: [Problem], tags :: [String], places :: [TagUse] }
 
-data S = S { counter :: !Int, out :: [Tok], found :: [Problem], used :: [String] }
+data S = S { counter :: !Int, out :: [Tok], found :: [Problem], used :: [TagUse] }
 type M = StateT S (Either Problem)
 type In = (Pos, String)
 
 -- | component: how a component's tag is written as Haskell, or what is wrong with it
 front :: (TagUse -> Either Problem String) -> String -> Front
 front component src = case runStateT (codeUntil component False (Pos 1 1, src)) (S 0 [] [] []) of
-  Left p -> Front [] src [p] []
-  Right ((o, _), s) -> Front (reverse (out s)) (o "") (reverse (found s)) (nub (reverse (used s)))
+  Left p -> Front [] src [p] [] []
+  Right ((o, _), s) -> Front (reverse (out s)) (o "") (reverse (found s)) (nub (map tagName (reverse (used s)))) (reverse (used s))
 
 type D = String -> String
 
@@ -212,8 +212,9 @@ markup component (p0, s0) = case drop 1 s0 of
       pure (Just k, i)
     if isComp
       then do
-        modify' (\s -> s { used = tag : used s })
-        case component (TagUse p0 tag [(k, p, e) | (k, p, e, _) <- as] ((\k -> "(Lyn_.many [" ++ k ++ "])") <$> kids)) of
+        let use = TagUse p0 tag [(k, p, e) | (k, p, e, _) <- as] ((\k -> "(Lyn_.many [" ++ k ++ "])") <$> kids)
+        modify' (\s -> s { used = use : used s })
+        case component use of
           Left e -> lift (Left e)
           Right h -> pure (h ++ lineMarks p0 (Pos (line p1 - sum [newlines e | (_, _, e, _) <- as]) 1) ++ "", i2)
       else do
@@ -242,7 +243,7 @@ type AttrIn = (String, Pos, String, Bool)
 -- | The attributes, each with the lines before it, and whether the tag ended with />
 attributes :: (TagUse -> Either Problem String) -> In -> [AttrIn] -> M ([AttrIn], Bool, In)
 attributes component i0 acc = do
-  let i@(p, s) = spaces i0
+  let (p, s) = spaces i0
       gap = lineMarks (fst i0) p
       done closed i' = pure (addGap gap (reverse acc), closed, i')
   case s of

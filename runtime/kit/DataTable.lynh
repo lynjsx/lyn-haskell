@@ -1,0 +1,14 @@
+-- Rows with a search field that works in the browser:
+-- <DataTable columns={["Name", "Email"]} rows={[ [p.name, p.email] | p <- people ]} />
+dataTable :: [Text] -> [[Text]] -> Component
+dataTable columns rows = do
+  search <- state ""
+  let found = filter (any (T.isInfixOf (T.toLower search) . T.toLower)) rows
+  return
+    <div class="data-table">
+      <input type="search" placeholder="Search" value={search} onInput={\e -> search =: targetValue e} />
+      <table class="table">
+        <thead><tr>{[ <th>{c}</th> | c <- columns ]}</tr></thead>
+        <tbody>{[ <tr>{[ <td>{cell}</td> | cell <- row ]}</tr> | row <- found ]}</tbody>
+      </table>
+    </div>

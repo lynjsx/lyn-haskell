@@ -4,6 +4,7 @@ module Main (main) where
 
 import Compiler.Build
 import Compiler.Ghc
+import Compiler.Graph
 import Compiler.Make
 import Compiler.Project
 import Compiler.Rename (noInfo)
@@ -43,6 +44,10 @@ main = do
       handOver p ("serve" : r)
     "check" : r | "--json" `elem` r -> checkJson (folderOf r)
                 | otherwise -> do { _ <- made Dev (folderOf r); putStrLn ("OK: " ++ folderOf r) }
+    ["ast", d, f] -> ast d f
+    ["graph", d, "--json"] -> config d >>= \case
+      Left e -> stop (show' e)
+      Right c -> readApp c >>= printJson . graphJson . analyse c
     "build" : r -> buildFor r
     "new" : r -> new r >>= \case { Left e -> stop e; Right t -> putStr t }
     c : r | "make:" `isPrefixOf` c -> make (drop 5 c) r >>= \case { Left e -> stop e; Right t -> putStr t }
@@ -128,6 +133,26 @@ checkJson d = do
       txt = JText . T.pack
   T.putStrLn (T.decodeUtf8 (encode (JObject [ ("files", JInt (toInteger (length files))), ("problems", JList (map (errJson (either (const (error "no config")) id c)) es)), ("checked", JList (map txt files)) ])))
   unless (null es) exitFailure
+
+printJson :: Json -> IO ()
+printJson = T.putStrLn . T.decodeUtf8 . encode
+
+-- | For Studio: a file as it would be, from stdin. With "." only what is wrong in the file itself, else also what the
+-- project doesn't have
+ast :: FilePath -> FilePath -> IO ()
+ast d f = do
+  t <- T.unpack <$> T.getContents
+  if d == "." then do
+    let c = (configOf "." (JObject [])) { pages = Nothing }
+        app = analyse c [Source (takeFileName f) t]
+    printJson (astJson c app [ e | e <- app.errors, e.code /= "COMPONENT" ])
+  else config d >>= \case
+    Left e -> stop (show' e)
+    Right c -> do
+      there <- readApp c
+      let r = makeRelative c.root (if isAbsolute f then f else c.root </> f)
+          app = analyse c (Source r t : [ s | s <- there, s.rel /= r ])
+      printJson (astJson c app { modules = [ m | m <- app.modules, m.rel == r ] } [ e | e <- app.errors, e.file == r ])
 
 -- ------------------------------------------------------------------------------------------------ build
 

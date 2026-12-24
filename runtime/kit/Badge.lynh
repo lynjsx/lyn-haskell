@@ -1,0 +1,3 @@
+-- A small label for a status: <Badge text="Paid" tone="success" /> (tone: success, warning, danger or info)
+badge :: Text -> Maybe Text -> Component
+badge text tone = return <span class={"badge badge-" <> fromMaybe "info" tone}>{text}</span>

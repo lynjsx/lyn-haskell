@@ -1,7 +1,7 @@
 -- | An app: its files, what stands in them, and the Haskell that is made of each.
 module Compiler.Project
   ( Config (..), Module (..), Fun (..), Ann (..), Data (..), Source (..), App (..), Err (..), Wire (..)
-  , readConfig, readApp, readNames, analyse, isComponent, annArgs, hasAnn, ann, exts, nearest, qualified, moduleNameOf, preludeImports, guarded, isRpc
+  , readConfig, configOf, readApp, readNames, analyse, isComponent, annArgs, hasAnn, ann, exts, nearest, qualified, moduleNameOf, preludeImports, guarded, isRpc
   ) where
 
 import Compiler.Front hiding (body)
@@ -31,7 +31,7 @@ data Fun = Fun
   , anns :: [Ann], doc :: String, texts :: [String] }
 data Data = Data { name :: String, pos :: Pos, vars :: [String], fields :: [(String, String)], constructor :: String, derives :: String, plain :: Bool }
 
-data Module = Module { rel :: FilePath, name :: String, funs :: [Fun], datas :: [Data], generated :: String, uses :: [String], imports :: [String] }
+data Module = Module { rel :: FilePath, name :: String, funs :: [Fun], datas :: [Data], generated :: String, uses :: [String], imports :: [String], toks :: [Tok], places :: [TagUse] }
 
 data App = App { config :: Config, modules :: [Module], errors :: [Err], routes :: [(String, Module, Fun)], layout, notFound :: Maybe (Module, Fun) }
 
@@ -48,13 +48,14 @@ readConfig dir0 = do
   dir <- canonicalizePath dir0
   r <- try (T.readFile (dir </> "lyn.json")) :: IO (Either IOException T.Text)
   pure $ case r of
-    Left _ -> Right (config dir (JObject []))
+    Left _ -> Right (configOf dir (JObject []))
     Right t -> case decode (fromMaybe t (T.stripPrefix (T.pack "\xFEFF") t)) of
-      Right j@(JObject _) -> Right (config dir j)
+      Right j@(JObject _) -> Right (configOf dir j)
       Right _ -> Left (Err "lyn.json" 1 1 "CONFIG" "lyn.json must hold an object {...}")
       Left e -> Left (Err "lyn.json" 1 1 "CONFIG" ("lyn.json can't be read: " ++ T.unpack e))
-  where
-    config dir j =
+
+configOf :: FilePath -> Json -> Config
+configOf dir j =
       let str k d = case key k j of { Just (JText t) | not (T.null t) -> T.unpack t; _ -> d }
           at p = if isAbsolute p then p else normalise (dir </> p)
       in Config
@@ -308,7 +309,7 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
           perr p = Err s.rel p.at.line p.at.col p.code p.message
           uses = nub [ m | t <- f2.tags, Just ((m, _, _, _) : _) <- [Map.lookup t known], m /= me ]
           es = if null f1.problems then errs ++ map perr f2.problems ++ concatMap (check s) fs else map perr f1.problems
-      in (Module s.rel me fs ds (generate s me h uses imps ds f2) uses imps, es)
+      in (Module s.rel me fs ds (generate s me h uses imps ds f2) uses imps f2.toks f2.places, es)
 
     tagOf :: String -> TagUse -> Either Problem String
     tagOf me t = case Map.lookup t.tagName known of
@@ -329,13 +330,18 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
       | otherwise = fill (zip (f.params ++ repeat "") f.paramTypes) (\_ e -> "(" ++ e ++ ")")
       where
         given = [(k, p, e) | (k, p, e) <- t.given, k /= "key"]
+        -- trend="+2" is enough for a Maybe Text
+        literal e = case dropWhile (== ' ') e of { '"' : r -> plainEnd r; _ -> False }
+        plainEnd = \case { '\\' : _ : r -> plainEnd r; '"' : r -> all (`elem` " \n") r; _ : r -> plainEnd r; [] -> False }
         fill wanted put = do
           forM_ given $ \(k, p, _) -> when (k `notElem` map fst wanted) $
             Left (Problem p "PROPS" ("<" ++ t.tagName ++ "> knows no " ++ k ++ maybe (if null wanted then ": it takes nothing" else ". It takes " ++ intercalate ", " (map fst wanted)) (\n -> ". Did you mean " ++ n ++ "?") (nearest k (map fst wanted))))
           when (isJust t.inside && isNothing (lookup "children" wanted) && t.inside /= Just "(Lyn_.many [])") $
             Left (Problem t.tagPos "PROPS" ("<" ++ t.tagName ++ "> takes nothing between its tags: it would need a parameter children :: Html"))
           forM wanted $ \(n, ty) -> case find (\(k, _, _) -> k == n) given of
-            Just (_, _, e) -> Right (put n e)
+            Just (_, _, e) | "Maybe " `isPrefixOf` ty, literal e -> Right (put n ("Just " ++ e))
+                           | ty == "Html", n /= "children" -> Right (put n ("Lyn_.hole (" ++ e ++ ")"))
+                           | otherwise -> Right (put n e)
             Nothing | n == "children", Just k <- t.inside -> Right (put n k)
                     | n == "children" -> Right (put n "Lyn_.many []")
                     | "Maybe " `isPrefixOf` ty -> Right (put n "Nothing")

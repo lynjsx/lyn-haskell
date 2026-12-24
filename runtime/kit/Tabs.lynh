@@ -1,0 +1,11 @@
+-- Tabs with a text each: <Tabs items={[("Price", "12 a month"), ("Terms", "Cancel any day")]} />
+tabs :: [(Text, Text)] -> Component
+tabs items = do
+  open <- state (0 :: Int)
+  return
+    <div class="tabs">
+      <div role="tablist">
+        {[ <button type="button" role="tab" aria-selected={open == i} class={if open == i then "tab active" else "tab"} onClick={open =: i}>{label}</button> | (i, (label, _)) <- zip [0 ..] items ]}
+      </div>
+      {[ <div role="tabpanel" hidden={open /= i}>{text}</div> | (i, (_, text)) <- zip [0 ..] items ]}
+    </div>

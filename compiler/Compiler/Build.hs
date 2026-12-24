@@ -4,6 +4,7 @@ module Compiler.Build (Home (..), Mode (..), Built (..), findHome, jobOf, build,
 
 import Compiler.Front (Pos (..))
 import Compiler.Ghc
+import Compiler.Graph
 import Compiler.Js
 import Compiler.Project hiding (Wire)
 import Compiler.Rename (Info (..))
@@ -222,9 +223,13 @@ manifestOf mode app js = JObject
       , ("inits", JList [ obj (common m f) | f <- m.funs, hasAnn "Init" f ])
       , ("jobs", JList [ obj (common m f ++ [("type", t), ("fn", str (qualified m f))]) | f <- m.funs, t : _ <- [annArgs "Job" f] ])
       , ("scheduled", JList [ obj (common m f ++ [("cron", t), ("fn", str (qualified m f))]) | f <- m.funs, t : _ <- [annArgs "Schedule" f] ])
-      , ("permissions", JList []), ("admin", JList [ adminOf m f a | f <- m.funs, Just a <- [ann "Admin" f] ])
-      , ("permissionUses", JList [ obj [("key", k), ("kind", str "function_attr"), ("tag", str "-- @Permission"), ("component", str f.name), ("file", str (abs' m)), ("line", num f.pos.line)] | f <- m.funs, k : _ <- [annArgs "Permission" f] ])
+      , ("permissions", JList [ obj [("key", k), ("label", named "label" a (JText (last' k))), ("group", named "group" a (str "General")), ("description", named "description" a (str f.doc)), ("file", str (abs' m)), ("line", num f.pos.line)] | f <- m.funs, Just a <- [ann "Permission" f], k : _ <- [a.args], any ((`elem` ["label", "group", "description"]) . fst) a.named ]), ("admin", JList [ adminOf m f a | f <- m.funs, Just a <- [ann "Admin" f] ])
+      , ("permissionUses", JList [ obj [("key", k), ("kind", str "function_attr"), ("tag", str "-- @Permission"), ("component", str f.name), ("file", str (abs' m)), ("line", num f.pos.line)] | f <- m.funs, k : _ <- [annArgs "Permission" f] ] `plus` [ obj [("key", str k), ("kind", str "function_call"), ("tag", str how), ("component", str (maybe "" (.name) (ownerOf m at))), ("file", str (abs' m)), ("line", num at.line)] | (how, k, at) <- permissionCalls m.toks ])
       , ("file", str m.rel), ("module", str m.name) ]
+    plus (JList a) b = JList (a ++ b)
+    plus j _ = j
+    named k a d = fromMaybe d (lookup k a.named)
+    last' = \case { JText t -> t; _ -> "" }
     num :: Int -> Json
     num = JInt . toInteger
     common m f = [("name", str (qualified m f)), ("short", str f.name), ("sym", str (qualified m f)), ("file", str m.rel), ("line", num f.pos.line), ("doc", str f.doc), ("annotations", annsOf f)]

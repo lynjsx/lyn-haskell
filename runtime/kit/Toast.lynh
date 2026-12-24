@@ -1,0 +1,10 @@
+-- Shows the context "toast" until it is closed. Put <Toast /> in the layout; any component with
+--     toast <- context "toast" ""
+-- shows a message with onClick={toast =: "Saved"}
+toast :: Component
+toast = do
+  message <- context "toast" ""
+  return
+    <div class="toasts" aria-live="polite">
+      {if message /= "" then <div class="toast">{message} <button type="button" class="btn btn-sm" onClick={message =: ""}>Close</button></div> else mempty}
+    </div>

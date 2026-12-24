@@ -1,0 +1,9 @@
+-- A field of a form with its label and its error:
+-- <FormField name="email" label="Email" kind="email" value={email} problem={wrong} />
+formField :: Text -> Text -> Maybe Text -> Text -> Maybe Text -> Component
+formField name label kind value problem = return
+  <label class="form-field">
+    <span>{label}</span>
+    <input name={name} type={fromMaybe "text" kind} value={value} aria-invalid={if isJust problem then "true" else "false"} />
+    {case problem of { Just p -> <small class="form-error" role="alert">{p}</small>; Nothing -> mempty }}
+  </label>

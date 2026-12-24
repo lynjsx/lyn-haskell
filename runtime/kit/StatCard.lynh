@@ -1,0 +1,8 @@
+-- One figure: <StatCard label="Orders today" value={count} trend="+12%" />
+statCard :: Text -> Html -> Maybe Text -> Component
+statCard label value trend = return
+  <div class="stat-card">
+    <div class="stat-label">{label}</div>
+    <div class="stat-value">{value}</div>
+    {case trend of { Just t -> <div class="stat-trend">{t}</div>; Nothing -> mempty }}
+  </div>
