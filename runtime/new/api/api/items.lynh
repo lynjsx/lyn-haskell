@@ -1,0 +1,32 @@
+-- An API without pages. Try it: curl localhost:8080/api/items
+data Item = Item { id :: Int, name :: Text, price :: Double }
+
+data NewItem = NewItem { name :: Text, price :: Double }
+
+-- @Route "GET" "/api/items"
+-- @Public
+listItems :: Server [Item]
+listItems = Db.query "select * from items order by id" []
+
+-- @Route "GET" "/api/items/{id}"
+-- @Public
+oneItem :: Server Item
+oneItem = do
+  id <- Http.param "id"
+  found <- Db.one "select * from items where id = ?" [Db.p id]
+  maybe (fail' 404 "There is no such item") pure found
+
+-- @Route "POST" "/api/items"
+-- @Public
+addItem :: Server Item
+addItem = do
+  new <- Http.body :: Server NewItem
+  when (T.null (T.strip new.name)) $ invalid [("name", "Give it a name")]
+  id <- Db.insert "insert into items (name, price) values (?, ?)" [Db.p new.name, Db.p new.price]
+  Http.setStatus 201
+  pure Item { id, name = new.name, price = new.price }
+
+-- Makes the table when the server starts
+-- @Init
+start :: Server ()
+start = void (Db.exec "create table if not exists items (id integer primary key, name text not null, price real not null)" [])

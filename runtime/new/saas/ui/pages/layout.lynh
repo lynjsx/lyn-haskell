@@ -1,0 +1,14 @@
+layout :: Html -> Component
+layout children = do
+  Page.stylesheet "/style.css"
+  user <- Auth.user
+  return
+    <main>
+      <nav>
+        <a href="/">Home</a>{" "}
+        {case user of
+          Just u -> <a href="/notes">Notes of {u.name}</a>
+          Nothing -> <a href="/login">Sign in</a>}
+      </nav>
+      {children}
+    </main>

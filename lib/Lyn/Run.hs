@@ -93,7 +93,7 @@ callApp ckind cname cjson n seconds pstatus = do
       | Just AllocationLimitExceeded <- fromException e -> bad 500 "This needs more memory than one call may take" [] Nothing
       | Just StackOverflow <- fromException e -> bad 500 "This calls itself without an end" [] Nothing
       | Just (ErrorCall m) <- fromException e -> bad 500 (T.pack m) [] Nothing
-      | otherwise -> bad 500 (T.pack (displayException e)) [] Nothing
+      | otherwise -> bad 500 (T.pack (case e of SomeException x -> displayException x)) [] Nothing
   where
     most = 8 * 1024 * 1024 * 1024 -- bytes that one call may ask for, one after the other
     encodeOut "comp" (JText t) = T.encodeUtf8 t

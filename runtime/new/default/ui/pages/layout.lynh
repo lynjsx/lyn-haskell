@@ -1,0 +1,5 @@
+-- What every page has around it
+layout :: Html -> Component
+layout children = do
+  Page.stylesheet "/style.css"
+  return <main>{children}</main>

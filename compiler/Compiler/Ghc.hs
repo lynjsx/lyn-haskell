@@ -130,17 +130,44 @@ toJs ref g = do
 plainMessages :: [Message] -> [Message]
 plainMessages = nubBy (\a b -> msgFile a == msgFile b && msgLine a == msgLine b && msgCol a == msgCol b) . map tidy . dropFollowing
   where
-    dropFollowing l = l
+    -- a value whose type isn't known makes many mistakes: the first says it
+    dropFollowing l
+      | any usesIt l = [ m | m <- l, not (follows m), not (unknown m) || usesIt m ]
+      | otherwise = l
+      where unknown m = "Ambiguous type variable" `isInfixOf` msgText m
+            usesIt m = unknown m && maybe False (\u -> takeWhile (/= '’') u `notElem` internal) (after "arising from a use of ‘" (replaceAll "Lyn_." "" (msgText m)))
+            follows m = maybe False (isVar . snd) (fieldOf (msgText m))
+    isVar t = case t of { c : r -> isLower c && all isAlphaNum r; _ -> False }
+    -- HasField "name" Type Result
+    fieldOf t = do
+      r <- after "HasField" t
+      let (f, r2) = break (== '"') (drop 1 (dropWhile isSpace r))
+          (ty, _) = oneType (dropWhile isSpace (drop 1 r2))
+      if null f then Nothing else Just (f, ty)
+    oneType = \case
+      '(' : r -> close (1 :: Int) r
+      s -> break isSpace s
+    close n = \case
+      ')' : r | n == 1 -> ("", r)
+              | otherwise -> put ')' (close (n - 1) r)
+      '(' : r -> put '(' (close (n + 1) r)
+      c : r -> put c (close n r)
+      [] -> ("", "")
+    put c (a, b) = (c : a, b)
+    internal = ["block", "bound", "hole", "attr", "on", "onAt", "cap", "capIf", "stateAt", "contextAt", "liveAt", "liveFromAt", "callAs", "wire", "param", "arg", "fn", "comp", "withKey", "keyed", "readState"]
     tidy m = m { msgText = clean (msgText m) }
     clean t
       | Just r <- after "LYN:" t = r
       | otherwise = explain (dropBullet (unwrapped (intercalate "\n" (map (own . replaceAll "Lyn_." "") (keep (lines t))))))
     dropBullet s = fromMaybe s (stripPrefix "• " (dropWhile isSpace s))
     -- names that only the compiler writes, and the State around a value that reads as the value itself
-    unwrapped s = foldl' (\x n -> replaceAll ("\n    arising from a use of ‘" ++ n ++ "’") "" (replaceAll (" arising from a use of ‘" ++ n ++ "’") "" x)) s ["block", "bound", "hole", "attr", "on", "onAt", "cap", "capIf", "stateAt", "contextAt", "liveAt", "liveFromAt", "callAs", "wire", "param", "arg", "fn", "comp", "withKey", "keyed", "readState"]
+    unwrapped s = foldl' (\x n -> replaceAll ("\n    arising from a use of ‘" ++ n ++ "’") "" (replaceAll (" arising from a use of ‘" ++ n ++ "’") "" x)) s internal
     own l | any (`isPrefixOf` dropWhile isSpace l) ["Expected:", "Actual:"] = replaceAll ": State " ": " l
           | otherwise = l
     explain s
+      | Just (f, ty) <- fieldOf s = if isVar ty then "GHC can't tell what has the field " ++ f ++ " here: give the value a type, for example items <- Db.query ... :: Server [Item]" else ty ++ " has no field " ++ f
+      | "Ambiguous type variable" `isPrefixOf` s, Just u <- after "arising from a use of ‘" s, name <- takeWhile (/= '’') u =
+          "GHC can't tell which type " ++ name ++ " gives here: write it, for example " ++ (if "Db." `isPrefixOf` name then "item <- " ++ name ++ " ... :: Server " ++ (case name of { "Db.one" -> "(Maybe Item)"; "Db.value" -> "Int"; _ -> "[Item]" }) else "(" ++ name ++ " ... :: Int)")
       | Just ty <- wanted "ToHtml" s = "Markup can't show " ++ ty ++ " as it is: show one of its fields, or tshow of it"
       | Just ty <- wanted "ToAttr" s = "An attribute can't hold " ++ ty ++ ": give it a text, a number or a Bool"
       | Just ty <- wanted "Wire" s = ty ++ " can't go between the server and the browser: that can numbers, texts, lists, Maybe, Map, tuples and data types made of these"

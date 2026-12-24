@@ -32,6 +32,8 @@ const CASES = {
   function: [page(N, '<b>{(+ n)}</b>'), '9:', /still waits/],
   data: [page('  p <- state (Point 1)\n', '<b>{p}</b>', 'data Point = Point Int'), '9:', /can't show Point/],
   notPlain: [page('  p <- state (+ (1 :: Int))\n', '<b>{p 1}</b>'), '6:', /can't go between/],
+  unknownType: ['-- @Page "/"\nhome :: Component\nhome = do\n  item <- Db.one "select 1" []\n  case item of\n    Just x -> return <b>{x.name}</b>\n    Nothing -> return <i>none</i>\n', '4:11', /^ui[^\n]*GHC can't tell which type Db.one gives here[^\n]*\n$/],
+  noField: [page(N, '<b>{(point 1).size}{n}</b>', 'data Point = Point { left :: Int }\npoint = Point'), '10:', /Point has no field size/],
   parse: ['-- @Page "/"\nhome :: Component\nhome = do\n  let x = = 1\n  return <b>x</b>\n', '4:11', /parse error/],
   comment: [page(N, '<b>{-n}</b>'), '9:10', /blank before/],
 };

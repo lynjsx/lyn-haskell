@@ -1,0 +1,10 @@
+{
+  "name": "PROJECT",
+  "sources": ["api"],
+  "pages": false,
+  "extension": "lynh",
+  "cache": ".lyn-cache",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
+}

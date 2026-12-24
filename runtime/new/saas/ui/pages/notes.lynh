@@ -1,0 +1,34 @@
+import App.Users
+
+data Note = Note { id :: Int, body :: Text }
+
+mine :: Server [Note]
+mine = do
+  user <- Auth.user
+  Db.query "select id, body from notes where user_id = ? order by id desc" [Db.p ((.id) <$> user)]
+
+-- @Rpc
+-- @Auth
+addNote :: Text -> Server [Note]
+addNote text = do
+  user <- Auth.user
+  when (T.null (T.strip text)) $ invalid [("body", "Write something")]
+  _ <- Db.insert "insert into notes (user_id, body) values (?, ?)" [Db.p ((.id) <$> user), Db.p (T.strip text)]
+  mine
+
+-- @Auth
+notes :: Component
+notes = do
+  Page.title "Notes"
+  first <- mine
+  list <- state first
+  text <- state ""
+  return
+    <section>
+      <h1>Notes</h1>
+      <form onSubmit={do { list <~ call (addNote text); text =: "" }}>
+        <input name="body" value={text} onInput={\e -> text =: targetValue e} /> <button>Add</button>
+      </form>
+      <ul>{[ <li key={n.id}>{n.body}</li> | n <- list ]}</ul>
+      <button onClick={do { signOut; navigate "/" }}>Sign out</button>
+    </section>

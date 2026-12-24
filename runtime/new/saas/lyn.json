@@ -1,0 +1,13 @@
+{
+  "name": "PROJECT",
+  "sources": ["ui", "app"],
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "navigation": "spa",
+  "extension": "lynh",
+  "cache": ".lyn-cache",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
+}

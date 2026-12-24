@@ -1,0 +1,6 @@
+index :: Component
+index = return
+  <section>
+    <h1>It works</h1>
+    <p>Accounts, sign in and a page of one's own. The first account is the admin.</p>
+  </section>

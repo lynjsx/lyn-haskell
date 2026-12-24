@@ -4,13 +4,16 @@ module Compiler.Make (new, make) where
 
 import Compiler.Build
 import Control.Monad
+import Data.ByteString qualified as BS
 import Data.Char
 import Data.List
 import Data.Text qualified as T
 import Data.Text.IO.Utf8 qualified as T
 import Data.Time
+import Numeric (showHex)
 import System.Directory
 import System.FilePath
+import System.IO
 
 templates :: [String]
 templates = ["default", "minimal", "api", "saas"]
@@ -29,6 +32,10 @@ new r0 = case go Nothing "default" "lynh" r0 of
           h <- findHome
           copy x (takeFileName (dropTrailingPathSeparator d)) (h.dir </> "runtime/new" </> t) d
           createDirectoryIfMissing True (d </> "database/migrations")
+          key <- withBinaryFile "/dev/urandom" ReadMode (`BS.hGet` 32)
+          let env = d </> ".env"
+          T.writeFile env (T.pack ("APP_ENV=development\nAPP_KEY=" ++ concatMap (\b -> let x = showHex b "" in replicate (2 - length x) '0' ++ x) (BS.unpack key) ++ "\n"))
+          setPermissions env (setOwnerReadable True (setOwnerWritable True emptyPermissions))
           pure (Right ("Made a new project in " ++ d ++ ". Start it: lynh dev " ++ d ++ "\n"))
   where
     usage = "Usage: lynh new DIR [--template=" ++ intercalate "|" templates ++ "] [--ext=lynh|lhas]"
@@ -53,7 +60,7 @@ copy ext name from to = do
            | otherwise = n
     if dir then copy ext name (from </> n) (to </> n') else do
       t <- T.readFile (from </> n)
-      T.writeFile (to </> n') (if n == "lyn.json" then T.replace "\"lynh\"" (T.pack (show ext)) (T.replace "PROJECT" (T.pack (filter (`notElem` ("\"\\" :: String)) name)) t) else t)
+      T.writeFile (to </> n') (if n == "lyn.json" then T.replace "\"lynh\"" (T.pack (show ext)) (T.replace "PROJECT" (T.pack (filter (`notElem` ("\"\\" :: String)) name)) t) else if ext /= "lynh" then T.replace ".lynh" (T.pack ('.' : ext)) t else t)
 
 make :: String -> [String] -> IO (Either String String)
 make what as = case as of
@@ -67,7 +74,7 @@ make what as = case as of
             "job" -> write ("jobs" </> camel n <.> ext) (job (camel n))
             "migration" -> do
               t <- formatTime defaultTimeLocale "%Y%m%d%H%M%S" <$> getCurrentTime
-              write ("database/migrations" </> (t ++ "_" ++ map (\c -> if c == '-' then '_' else c) n) <.> "sql") ("CREATE TABLE " ++ table n ++ " (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now'))\n);\n\n-- @Down\nDROP TABLE " ++ table n ++ ";\n")
+              write ("database/migrations" </> (t ++ "_" ++ map (\c -> if c == '-' then '_' else c) n) <.> "sql") ("CREATE TABLE " ++ table n ++ " (\n    id INTEGER PRIMARY KEY,\n    name TEXT NOT NULL,\n    created_at TEXT NOT NULL DEFAULT (datetime('now'))\n);\n\n-- down\nDROP TABLE " ++ table n ++ ";\n")
             _ -> pure (Left ("There is no make:" ++ what ++ ". There are: make:page, make:component, make:api, make:job, make:migration"))
   _ -> pure (Left ("Usage: lynh make:" ++ what ++ " NAME, in the project's folder"))
   where

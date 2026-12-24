@@ -203,21 +203,6 @@ int lyn_main(int argc, char **argv) {
     if (strcmp(cmd, "ui:add") == 0) return ui_add(argc, argv);
     if (strcmp(cmd, "migrate") == 0) return migrate(argc, argv);
     if (strcmp(cmd, "queue:work") == 0) return lyn_queue_work(folder(argc, argv), flag(argc, argv, "--once"));
-    if (strcmp(cmd, "new") == 0) {
-        char err[PATH_MAX + 64];
-        const char *dir = NULL, *ext = NULL;
-        bool ok = true;
-        for (int i = 2; i < argc; i++) {
-            if (strncmp(argv[i], "--ext=", 6) == 0) ext = argv[i] + 6;
-            else if (strcmp(argv[i], "--ext") == 0 && i + 1 < argc) ext = argv[++i];
-            else if (!dir && argv[i][0] != '-') dir = argv[i];
-            else ok = false;
-        }
-        if (!ok || !dir) { fprintf(stderr, "Usage: lynh new <dir> [--ext=lynh|lhas]\n"); return 1; }
-        if (!lyn_app_scaffold_new(dir, ext, err, sizeof(err))) { fprintf(stderr, "%s\n", err); return 1; }
-        printf("Made a new project in %s. Start it: lynh serve %s\n", dir, dir);
-        return 0;
-    }
     if (strcmp(cmd, "queue:stats") == 0 || strcmp(cmd, "schedule:list") == 0) {
         LynApp *app = open_app(argc, argv, true);
         if (!app) return 1;

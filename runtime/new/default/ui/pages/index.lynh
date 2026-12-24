@@ -1,0 +1,10 @@
+import Ui.Components.Tickets
+
+-- The page /. Its title is the name in lyn.json, until it has one of its own: Page.title "Tickets"
+index :: Component
+index = return
+  <section>
+    <h1>It works</h1>
+    <p>This page is ui/pages/index.lynh. Change it and the browser shows it at once.</p>
+    <Tickets />
+  </section>

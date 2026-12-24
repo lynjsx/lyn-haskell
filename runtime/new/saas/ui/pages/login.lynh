@@ -1,0 +1,25 @@
+import App.Users
+
+login :: Component
+login = do
+  Page.title "Sign in"
+  fresh <- state False
+  name <- state ""
+  email <- state ""
+  password <- state ""
+  problem <- state ""
+  let send = do
+        answer <- attempt (if fresh then call (signUp name email password) else call (signIn email password))
+        case answer of
+          Left why -> problem =: why
+          Right _ -> navigate "/notes"
+  return
+    <form onSubmit={send}>
+      <h1>{if fresh then "New account" else "Sign in" :: Text}</h1>
+      {if fresh then <p><label>Name <input name="name" value={name} onInput={\e -> name =: targetValue e} /></label></p> else mempty}
+      <p><label>Email <input name="email" type="email" value={email} onInput={\e -> email =: targetValue e} /></label></p>
+      <p><label>Password <input name="password" type="password" value={password} onInput={\e -> password =: targetValue e} /></label></p>
+      {if problem /= "" then <p role="alert">{problem}</p> else mempty}
+      <button>{if fresh then "Sign up" else "Sign in" :: Text}</button>{" "}
+      <button type="button" onClick={fresh =: not fresh}>{if fresh then "I have an account" else "I am new here" :: Text}</button>
+    </form>

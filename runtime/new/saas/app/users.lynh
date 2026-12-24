@@ -1,0 +1,36 @@
+data Account = Account { id :: Int, email, name, role, password :: Text }
+
+-- The first account is an admin
+-- @Rpc
+-- @Public
+signUp :: Text -> Text -> Text -> Server ()
+signUp name email password = do
+  let address = T.toLower (T.strip email)
+      wrong = [("name", "Tell us your name") | T.null (T.strip name)]
+        ++ [("email", "This is no address") | not ("@" `T.isInfixOf` address)]
+        ++ [("password", "At least 10 characters") | T.length password < 10]
+  unless (null wrong) $ invalid wrong
+  count <- Db.value "select count(*) from users" [] :: Server Int
+  hash <- Auth.hashPassword password
+  let role = if count == 0 then "admin" else "member" :: Text
+  made <- Db.tryExec "insert into users (email, name, role, password) values (?, ?, ?, ?)" [Db.p address, Db.p (T.strip name), Db.p role, Db.p hash]
+  case made of
+    Left _ -> invalid [("email", "This address has an account already")]
+    Right _ -> signIn address password
+
+-- @Rpc
+-- @Public
+signIn :: Text -> Text -> Server ()
+signIn email password = do
+  found <- Db.one "select * from users where email = ?" [Db.p (T.toLower (T.strip email))] :: Server (Maybe Account)
+  good <- case found of
+    Just a -> Auth.verifyPassword password a.password
+    Nothing -> False <$ Auth.hashPassword password -- takes as long, so that nobody can find out who has an account
+  case found of
+    Just a | good -> Auth.login Auth.User { id = a.id, email = a.email, name = a.name, role = a.role }
+    _ -> fail' 422 "The address or the password is wrong"
+
+-- @Rpc
+-- @Auth
+signOut :: Server ()
+signOut = Auth.logout

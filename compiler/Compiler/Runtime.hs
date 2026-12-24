@@ -23,8 +23,9 @@ readParts dir m = do
   pure (map read a, map read (drop 1 b))
 
 makeRuntime :: FilePath -> FilePath -> Int -> IO [String]
-makeRuntime home ghcLib n = do
-  let out = home </> "build/rt"
+makeRuntime home0 ghcLib n = withCurrentDirectory home0 $ do
+  let home = "" -- so that no folder of this computer gets into the file
+      out = home </> "build/rt"
       libMods = ["Lyn.Html", "Lyn.Server", "Lyn.Wire", "Lyn.Json", "Lyn"]
       rtMods = ["LynRt.Types", "LynRt.Base", "LynRt.Text", "LynRt.Map", "LynRt.Set"]
       job = Job { libdir = ghcLib, packageDb = home </> "build/db", outDir = out, srcDir = home </> "rt", jsDir = out </> "js", optimise = False, link = False, output = "", linkArgs = []

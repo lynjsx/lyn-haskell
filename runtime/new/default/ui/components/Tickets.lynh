@@ -1,0 +1,23 @@
+-- Everybody may call this function. Auth instead of Public is for signed-in users, Permission for some of them.
+-- @Rpc
+-- @Public
+orderTickets :: Int -> Server Text
+orderTickets quantity
+  | quantity < 1 || quantity > 20 = fail' 422 "Order between 1 and 20 tickets."
+  | otherwise = pure ("Ordered: " <> tshow quantity <> " tickets")
+
+-- The buttons and the total work in the browser; the order goes to the server function orderTickets.
+tickets :: Component
+tickets = do
+  quantity <- state 2
+  answer <- state ""
+  let price = 25
+  return
+    <div>
+      <button type="button" disabled={quantity == 0} onClick={quantity -= 1}>-</button>
+      {" "}{quantity} tickets{" "}
+      <button type="button" onClick={quantity += 1}>+</button>
+      <p>Total: ${quantity * price}</p>
+      <button type="button" onClick={answer =: orderTickets quantity}>Order</button>
+      {if answer /= "" then <p>{answer}</p> else mempty}
+    </div>
