@@ -28,4 +28,5 @@ Changed against Lyn C v0.4.0 (comments and names of the port are left out):
 | `lyn_admin.c`, `lyn_admin_rbac.c` | names such as `deleteOrder` and `adminUsers` are read like `delete_order` and `admin_users`; the `role` of an account counts as one of its roles |
 | `lyn_server.c`, `lyn_http.*` | the lines of the headers are counted; the last answer of a worker that ends |
 | `lyn_studio.c`, `lyn_studio_ui.c`, `lyn_devtools.*` | samples, texts and the page generator in Haskell; no demos of others' components |
+| `lyn_clear.c`, `lyn_activity.c` | `clear` deletes only what Lyn made in the cache folder, and nothing when that folder holds something of the app |
 | `main.c` | the commands of an app: `serve`, `list`, `migrate`, `queue:*`, `schedule:*`, `ui:*`, `clear` |

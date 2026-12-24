@@ -67,6 +67,14 @@ jobOf h mode c n = Job
 hashOf :: String -> String
 hashOf s = showHex (BS.foldl' (\h b -> (h `xor` fromIntegral b) * 1099511628211) (14695981039346656037 :: Word64) (T.encodeUtf8 (T.pack s))) ""
 
+-- | Is it a file that build wrote? They end in two lines with a stamp. The folder may be the app's own, too ("cache" in lyn.json)
+madeHere :: FilePath -> IO Bool
+madeHere f = do
+  t <- try (T.readFile f) :: IO (Either IOException Text)
+  pure $ case reverse . T.lines <$> t of
+    Right (a : b : _) | Just s <- T.stripPrefix "-- " b -> "-- " `T.isPrefixOf` a && not (T.null s) && T.all isHexDigit s
+    _ -> False
+
 writeIfNew :: FilePath -> String -> IO Bool
 writeIfNew f s = do
   old <- try (T.readFile f) :: IO (Either IOException Text)
@@ -88,7 +96,7 @@ build h mode app job run
           sources = [ (job.srcDir </> modPath m.name, m.generated ++ "-- " ++ stamp ++ "\n") | m <- app.modules ]
           stamp = hashOf (toolVersion ++ show (Map.toList info.comps, info.rpcs, info.handlers))
       old <- listAll job.srcDir
-      forM_ (filter (`notElem` map fst sources) old) $ \f -> unless (takeFileName f == "Main.hs") $ removeFile f
+      forM_ (filter (`notElem` map fst sources) old) $ \f -> unless (takeFileName f == "Main.hs") $ do { ours <- madeHere f; when ours (removeFile f) }
       changed <- forM sources $ \(f, s) -> writeIfNew f (s ++ "-- " ++ show h.made ++ "\n")
       _ <- writeIfNew (job.srcDir </> "Main.hs") (mainModule app)
       createDirectoryIfMissing True out

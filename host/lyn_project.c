@@ -348,8 +348,6 @@ static void add_error(LynVal *errors, const char *code, const char *file, int64_
     lyn_arr_push(errors, e);
 }
 
-static bool under(const char *dir, const char *path) { size_t n = strlen(dir); return strncmp(path, dir, n) == 0 && path[n] == '/'; }
-
 #define EACH(list) for (size_t k = 0; k < lyn_arr_len(list); k++)
 #define S(o, key) lyn_obj_get_str(o, key, "")
 /* What one file has goes to where the server looks for it */
@@ -410,7 +408,7 @@ static bool load_made(LynApp *app, const char *json, LynVal *errors) {
     return true;
 }
 
-/* The folder of this program: lynh puts app.json there, and errors.json when the sources have mistakes */
+/* The folder of this program: lynh puts app.json there, and lyn-errors.json when the sources have mistakes */
 static bool beside(const char *file, char *out, size_t cap) {
     char self[PATH_MAX];
     if (!lyn_self_path(self, sizeof(self))) return false;
@@ -653,42 +651,5 @@ void lyn_app_free(LynApp *app) {
     free(app->error_text);
     free(app->root_dir);
     free(app);
-}
-
-static bool delete_tree(const char *path, int depth) {
-    struct stat st;
-    if (lstat(path, &st) != 0) return errno == ENOENT;
-    if (!S_ISDIR(st.st_mode)) return unlink(path) == 0;
-    DIR *dp = depth < 20 ? opendir(path) : NULL;
-    if (!dp) return false;
-    bool ok = true;
-    struct dirent *de;
-    while ((de = readdir(dp))) {
-        char p[PATH_MAX];
-        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
-        ok = snprintf(p, sizeof(p), "%s/%s", path, de->d_name) < (int)sizeof(p) && delete_tree(p, depth + 1) && ok;
-    }
-    closedir(dp);
-    return rmdir(path) == 0 && ok;
-}
-
-bool lyn_delete_tree(const char *path) { return delete_tree(path, 0); }
-
-bool lyn_app_clear(const char *root_dir) {
-    char root[PATH_MAX], p[PATH_MAX + 300];
-    if (!realpath(root_dir, root)) return false;
-    LynPaths *pp = paths_of(root, NULL, false);
-    bool ok = true;
-    const char *base = strrchr(pp->cache, '/');
-    if (base && strcmp(base, "/.lyn-cache") == 0 && under(root, pp->cache)) ok = delete_tree(pp->cache, 0);
-    else { /* a folder that lyn.json names may have other things in it: only what Lyn made goes */
-        static const char *const OURS[] = {"app", "gen", "data", "studio-demos", NULL};
-        for (int i = 0; OURS[i]; i++) {
-            snprintf(p, sizeof(p), "%s/%s", pp->cache, OURS[i]);
-            ok = delete_tree(p, 0) && ok;
-        }
-    }
-    free(pp);
-    return ok;
 }
 

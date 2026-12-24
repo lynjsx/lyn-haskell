@@ -210,8 +210,9 @@ dev r = do
   self <- getExecutablePath
   let job0 = jobOf h Dev c0 2
       out = takeDirectory job0.output
-      errs = out </> "errors.json"
-      stamp = out </> "stamp"
+      -- (names that no file of an app has: "cache" may be a folder that others use too)
+      errs = out </> "lyn-errors.json"
+      stamp = out </> "lyn-stamp"
       app = out </> "app"
   createDirectoryIfMissing True out
   setEnv "LYN_APP_STAMP" stamp

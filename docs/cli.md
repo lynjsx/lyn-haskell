@@ -15,7 +15,7 @@
 | `lynh queue:work [DIR] [--once]`, `lynh queue:stats [DIR]` | does the [jobs](queue-and-schedule.md), counts them |
 | `lynh schedule:list [DIR]`, `lynh schedule:run NAME [DIR]` | the functions with `-- @Schedule` |
 | `lynh ui:list`, `lynh ui:add NAME [DIR]` | [ready-made components](ui-components.md) |
-| `lynh clear [DIR]` | deletes the cache folder |
+| `lynh clear [DIR]` | deletes the cache folder `.lyn-cache`, or what Lyn made in another `cache` folder; never a file of the app |
 | `lynh lsp` | the language server for [editors](editors.md) |
 | `lynh version`, `lynh help` | |
 

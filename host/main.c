@@ -226,7 +226,8 @@ int lyn_main(int argc, char **argv) {
         return 0;
     }
     if (strcmp(cmd, "clear") == 0) {
-        if (!lyn_app_clear(folder(argc, argv))) { fprintf(stderr, "The cache folder of %s can't be deleted\n", folder(argc, argv)); return 1; }
+        char why[3 * PATH_MAX];
+        if (!lyn_app_clear(folder(argc, argv), why, sizeof(why))) { fprintf(stderr, "%s\n", why); return 1; }
         return 0;
     }
     fprintf(stderr, "Unknown command %s. See: lynh help\n", cmd);
