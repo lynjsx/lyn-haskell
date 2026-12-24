@@ -411,12 +411,32 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
       , [ e f.pos "GUARD" (f.name ++ " can be called from the browser. Say who may: -- @Public (everybody), -- @Auth (who is signed in) or -- @Permission \"...\"") | hasAnn "Rpc" f, not (guarded f) ]
       , [ e f.pos "SYNTAX" (f.name ++ " is called by the server, so it needs its type above it: " ++ f.name ++ " :: Int -> Server Text") | not (null [() | a <- f.anns, a.name `notElem` ["Page", "Layout", "NoLayout", "NotFound"]]), isNothing f.typeText ]
       , [ e f.pos "SYNTAX" (f.name ++ " is started by the server: it takes nothing, " ++ f.name ++ " :: Server ()") | hasAnn "Init" f || hasAnn "Schedule" f, not (null f.paramTypes) ]
+      , [ e a.pos "ANNOTATION" (show (T.unpack t) ++ " isn't a time. It has five parts: minute, hour, day, month and day of the week (0 or 7 is Sunday), such as \"30 8 * * 1-5\"") | a <- f.anns, a.name == "Schedule", JText t : _ <- [a.args], not (isTime (T.unpack t)) ]
       , [ e f.pos "SYNTAX" ("A job takes the one value that Queue.push gave: " ++ f.name ++ " :: Text -> Server ()") | hasAnn "Job" f, length f.paramTypes > 1 ]
       , [ e f.pos "SYNTAX" (f.name ++ " answers with " ++ f.result ++ ". A function that the server calls ends with Server or IO: Server " ++ f.result) | not (isComponent f), isJust f.typeText
         , any (`hasAnn` f) ["Rpc", "Job", "Schedule", "Route", "Init", "Admin"], not (any (`isPrefixOf` f.result) ["Server ", "IO "]) ]
       , [ e a.pos "GUARD" ("@" ++ a.name ++ " does nothing for " ++ f.name ++ ", since nobody opens it by an address. Put it above the page and above the functions that give the data")
         | isComponent f, not (hasAnn "Page" f), not (pagesDir /= "" && pagesDir `isPrefixOf` s.rel), a <- f.anns, a.name `elem` ["Public", "RateLimit"] ]
       ] where e p c t = Err s.rel p.line p.col c t
+
+-- | Is it written as cron writes a time? The same rules as in host/lyn_cron.c
+isTime :: String -> Bool
+isTime t = length fs == 5 && and (zipWith field [(0, 59), (0, 23), (1, 31), (1, 12), (0, 7)] fs)
+  where
+    fs = words t
+    field limits f = all (part limits) (splitOn' ',' f)
+    part (lo, hi) p = case splitOn' '/' p of
+      [r] -> range r (\a -> a)
+      [r, n] | Just step <- number n, step >= 1 -> range r (const hi)
+      _ -> False
+      where range "*" _ = True
+            range r end = case map number (splitOn' '-' r) of
+              [Just a] -> ok a (end a)
+              [Just a, Just b] -> ok a b
+              _ -> False
+            ok a b = a >= lo && b <= hi && a <= (b :: Int)
+    number n = if not (null n) && length n <= 4 && all (`elem` ['0' .. '9']) n then Just (read n) else Nothing
+    splitOn' c x = case break (== c) x of { (a, _ : r) -> a : splitOn' c r; (a, []) -> [a] }
 
 -- | The Haskell of one file: its own lines, with the imports that Lyn adds and the instances of its types
 -- What the file defines itself hides what Lyn has under this name: reload, classes

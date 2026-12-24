@@ -36,6 +36,7 @@ const CASES = {
   noField: [page(N, '<b>{(point 1).size}{n}</b>', 'data Point = Point { left :: Int }\npoint = Point'), '10:', /Point has no field size/],
   noFieldAlone: ['-- @Page "/"\nhome :: Component\nhome = do\n  item <- Db.one "select 1" [] :: Server (Maybe Item)\n  return <b>{fmap (.colour) item}{(Item 1).size}</b>\n\ndata Item = Item { id :: Int }\n', '5:', /^ui[^\n]*has no field colour[^\n]*\n(ui[^\n]*has no field size[^\n]*\n)?$/],
   parse: ['-- @Page "/"\nhome :: Component\nhome = do\n  let x = = 1\n  return <b>x</b>\n', '4:11', /parse error/],
+  noTime: [page(N, '<b>{n}</b>', '\n-- @Schedule "0 8 * * MON"\nmonday :: Server ()\nmonday = pure ()\n'), '3:', /"0 8 \* \* MON" isn't a time/],
   comment: [page(N, '<b>{-n}</b>'), '9:10', /blank before/],
 };
 const results = await Promise.all([0, 1].map(async k => {
