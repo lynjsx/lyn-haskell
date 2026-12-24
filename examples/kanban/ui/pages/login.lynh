@@ -1,0 +1,28 @@
+import App.Accounts
+
+login :: Component
+login = do
+  Page.title "Sign in"
+  user <- Auth.user
+  when (isJust user) $ Http.redirect "/"
+  demo <- demoPassword
+  email <- state "maya@kanban.example"
+  password <- state demo
+  let choose name = do
+        email =: T.toLower name <> "@kanban.example"
+        password =: demo
+      names = ["Maya", "Jordan", "Lucas", "Rafael"] :: [Text]
+  return
+    <div class="login-card">
+      <h1>SprintFlow</h1>
+      <form class="stack" onSubmit={do { signIn email password; navigate "/"; reload }}>
+        <label class="field"><span>Email</span><input type="email" value={email} onInput={\e -> email =: targetValue e} required /></label>
+        <label class="field"><span>Password</span><input type="password" value={password} onInput={\e -> password =: targetValue e} required /></label>
+        <button type="submit" class="btn btn-primary btn-block">Sign in</button>
+      </form>
+      <p class="small muted">Maya is the admin, Jordan leads, Lucas is a member, Rafael only watches: {"<first name>@kanban.example"}. {if T.null demo then "The password is DEMO_PASSWORD of .env, or it stands in the log of the server." else "The password of all is " <> demo <> "."}</p>
+      {if T.null demo then mempty else
+        <div class="row-actions" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px">
+          {[ <button key={n} type="button" class="btn btn-sm" onClick={choose n}>{n}</button> | n <- names ]}
+        </div>}
+    </div>

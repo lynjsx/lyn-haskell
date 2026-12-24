@@ -1,0 +1,248 @@
+module App.Board where
+
+import App.Accounts (me)
+
+data Project = Project { id :: Int, code, name, color :: Text } deriving (Show, Eq)
+
+data Column = Column { id :: Int, name, color :: Text, wip :: Int, isDone :: Bool } deriving (Show, Eq)
+
+data Task = Task
+  { id, columnId :: Int, sprintId :: Maybe Int, code, title, about, priority, kind :: Text, points :: Int, assigneeId :: Maybe Int
+  , due :: Text, who, whoColor :: Maybe Text, labels :: Text, comments, checks, checked, files :: Int, late :: Bool
+  } deriving (Show, Eq)
+
+data Board = Board { columns :: [Column], tasks :: [Task] } deriving (Show, Eq)
+
+data Comment = Comment { id :: Int, body, at, name, color :: Text } deriving (Show, Eq)
+data Check = Check { id :: Int, text :: Text, done :: Bool } deriving (Show, Eq)
+data Attached = Attached { id :: Int, name :: Text, size :: Int, by :: Text } deriving (Show, Eq)
+data Details = Details { comments :: [Comment], checks :: [Check], files :: [Attached] } deriving (Show, Eq)
+
+-- Which project the visitor looks at; it stays in the session
+projectId :: Server Int
+projectId = fromMaybe 1 <$> Auth.sessionGet "project"
+
+choose :: Text -> Server ()
+choose code = do
+  found <- Db.one "SELECT * FROM projects WHERE code = ?" [Db.p code] :: Server (Maybe Project)
+  forM_ found $ \p -> Auth.sessionSet "project" p.id
+
+project :: Server Project
+project = do
+  here <- projectId
+  Db.one "SELECT * FROM projects WHERE id = ?" [Db.p here] >>= maybe (fail' 404 "This project is gone.") pure
+
+-- @Rpc
+-- @Auth
+loadBoard :: Server Board
+loadBoard = do
+  here <- projectId
+  columns <- Db.query "SELECT id, name, color, wip, is_done FROM columns WHERE project_id = ? ORDER BY position" [Db.p here]
+  tasks <- Db.query "SELECT t.*, u.name AS who, u.color AS who_color, (SELECT COUNT(*) FROM comments c WHERE c.task_id = t.id) AS comments, (SELECT COUNT(*) FROM checks k WHERE k.task_id = t.id) AS checks, (SELECT COUNT(*) FROM checks k WHERE k.task_id = t.id AND k.done) AS checked, (SELECT COUNT(*) FROM files f WHERE f.task_id = t.id) AS files, t.due <> '' AND t.due < date('now') AS late FROM tasks t LEFT JOIN users u ON u.id = t.assignee_id WHERE t.project_id = ? ORDER BY t.position, t.id" [Db.p here]
+  pure Board { columns, tasks }
+
+-- What happened, for the page Insights
+note :: Text -> Server ()
+note what = do
+  here <- projectId
+  user <- me
+  void $ Db.insert "INSERT INTO activity (project_id, user_id, what) VALUES (?, ?, ?)" [Db.p here, Db.p user, Db.p what]
+
+changedBoard :: Server Board
+changedBoard = Live.publish "board" () >> loadBoard
+
+data Found = Found { id, columnId :: Int, code :: Text }
+
+-- The task, when it is one of the visitor's project
+oneTask :: Int -> Server Found
+oneTask i = do
+  here <- projectId
+  Db.one "SELECT * FROM tasks WHERE id = ? AND project_id = ?" [Db.p i, Db.p here] >>= maybe (fail' 404 "This task is gone.") pure
+
+goodTitle :: Text -> Server Text
+goodTitle text = do
+  let t = T.strip text
+  when (T.null t || T.length t > 200) $ fail' 422 "A task has a title of at most 200 characters."
+  pure t
+
+-- @Rpc
+-- @Permission "tasks.edit" label="Add and change tasks" group="Tasks"
+addTask :: Int -> Text -> Server Board
+addTask column text = do
+  title <- goodTitle text
+  p <- project
+  there <- Db.value "SELECT COUNT(*) FROM columns WHERE id = ? AND project_id = ?" [Db.p column, Db.p p.id] :: Server Int
+  when (there == 0) $ fail' 404 "This column is gone."
+  Db.transaction $ do
+    number <- Db.value "UPDATE projects SET next_number = next_number + 1 WHERE id = ? RETURNING next_number - 1" [Db.p p.id] :: Server Int
+    let code = p.code <> "-" <> tshow number
+    note ("added " <> code)
+    void $ Db.exec "INSERT INTO tasks (project_id, column_id, code, title, position) VALUES (?1, ?2, ?3, ?4, (SELECT COALESCE(MAX(position), 0) + 1 FROM tasks WHERE column_id = ?2))" [Db.p p.id, Db.p column, Db.p code, Db.p title]
+  changedBoard
+
+-- Puts a task into a column, in front of another one, or at the end with 0
+-- @Rpc
+-- @Permission "tasks.edit"
+moveTask :: Int -> Int -> Int -> Server Board
+moveTask i column before = do
+  task <- oneTask i
+  here <- projectId
+  name <- Db.query "SELECT * FROM columns WHERE id = ? AND project_id = ?" [Db.p column, Db.p here] >>= \case
+    [c] -> pure (c :: Column).name
+    _ -> fail' 404 "This column is gone."
+  when (task.columnId /= column) $ note ("moved " <> task.code <> " to " <> name)
+  Db.transaction $ do
+    others <- Db.query "SELECT * FROM tasks WHERE column_id = ? AND id <> ? ORDER BY position, id" [Db.p column, Db.p i] :: Server [Found]
+    let (front, back) = break (== before) (map (.id) others)
+    forM_ (zip [1 :: Int ..] (front <> [i] <> back)) $ \(n, x) ->
+      Db.exec "UPDATE tasks SET column_id = ?, position = ? WHERE id = ?" [Db.p column, Db.p n, Db.p x]
+  changedBoard
+
+-- @Rpc
+-- @Permission "tasks.edit"
+saveTask :: Task -> Server Board
+saveTask t = do
+  was <- oneTask t.id
+  here <- projectId
+  title <- goodTitle t.title
+  let labels = T.intercalate ", " (filter (not . T.null) (map T.strip (T.splitOn "," t.labels)))
+      oneOf list other v = if v `elem` list then v else other :: Text
+  when (T.length labels > 200) $ fail' 422 "These are too many labels."
+  when (t.points < 0 || t.points > 40) $ fail' 422 "0 to 40 points, please."
+  when (T.length t.about > 5000) $ fail' 422 "This description is too long."
+  _ <- Db.exec "UPDATE tasks SET title = ?, about = ?, priority = ?, kind = ?, points = ?, assignee_id = (SELECT id FROM users WHERE id = ?), sprint_id = (SELECT id FROM sprints WHERE id = ? AND project_id = ?), due = COALESCE(date(?), ''), labels = ? WHERE id = ?"
+    [ Db.p title, Db.p t.about, Db.p (oneOf ["urgent", "high", "medium", "low"] "medium" t.priority), Db.p (oneOf ["feature", "bug", "chore", "spike"] "feature" t.kind)
+    , Db.p t.points, Db.p t.assigneeId, Db.p t.sprintId, Db.p here, Db.p t.due, Db.p labels, Db.p t.id ]
+  note ("changed " <> was.code)
+  changedBoard
+
+-- @Rpc
+-- @Permission "tasks.delete" label="Delete tasks" group="Tasks"
+removeTask :: Int -> Server Board
+removeTask i = do
+  task <- oneTask i
+  paths <- Db.query "SELECT path FROM files WHERE task_id = ?" [Db.p i] :: Server [Stored]
+  forM_ ["comments", "checks", "files"] $ \table -> Db.exec ("DELETE FROM " <> table <> " WHERE task_id = ?") [Db.p i]
+  forM_ paths $ \f -> Storage.delete f.path
+  note ("deleted " <> task.code)
+  _ <- Db.exec "DELETE FROM tasks WHERE id = ?" [Db.p i]
+  changedBoard
+
+newtype Stored = Stored { path :: Text }
+
+-- What the drawer of a task shows below its form
+-- @Rpc
+-- @Auth
+details :: Int -> Server Details
+details i = do
+  _ <- oneTask i
+  comments <- Db.query "SELECT c.id, c.body, c.at, u.name, u.color FROM comments c JOIN users u ON u.id = c.user_id WHERE c.task_id = ? ORDER BY c.id" [Db.p i]
+  checks <- Db.query "SELECT id, text, done FROM checks WHERE task_id = ? ORDER BY id" [Db.p i]
+  files <- Db.query "SELECT f.id, f.name, f.size, u.name AS by FROM files f JOIN users u ON u.id = f.user_id WHERE f.task_id = ? ORDER BY f.id" [Db.p i]
+  pure Details { comments, checks, files }
+
+changedDetails :: Int -> Server Details
+changedDetails i = Live.publish "board" () >> details i
+
+-- @Rpc
+-- @Permission "tasks.edit"
+-- @RateLimit 30 60
+comment :: Int -> Text -> Server Details
+comment i text = do
+  _ <- oneTask i
+  when (T.null (T.strip text) || T.length text > 2000) $ fail' 422 "A comment has 1 to 2000 characters."
+  user <- me
+  _ <- Db.exec "INSERT INTO comments (task_id, user_id, body) VALUES (?, ?, ?)" [Db.p i, Db.p user, Db.p (T.strip text)]
+  changedDetails i
+
+-- @Rpc
+-- @Permission "tasks.edit"
+addCheck :: Int -> Text -> Server Details
+addCheck i text = do
+  _ <- oneTask i
+  when (T.null (T.strip text) || T.length text > 200) $ fail' 422 "What has to be done? At most 200 characters."
+  many <- Db.value "SELECT COUNT(*) FROM checks WHERE task_id = ?" [Db.p i] :: Server Int
+  when (many >= 50) $ fail' 422 "This list is long enough."
+  _ <- Db.exec "INSERT INTO checks (task_id, text) VALUES (?, ?)" [Db.p i, Db.p (T.strip text)]
+  changedDetails i
+
+-- @Rpc
+-- @Permission "tasks.edit"
+tick :: Int -> Int -> Server Details
+tick i check = do
+  _ <- oneTask i
+  _ <- Db.exec "UPDATE checks SET done = NOT done WHERE id = ? AND task_id = ?" [Db.p check, Db.p i]
+  changedDetails i
+
+-- ---- Files of a task ----
+
+-- @Route "POST" "/tasks/{id}/files"
+-- @Permission "tasks.edit"
+-- @RateLimit 20 60
+upload :: Server ()
+upload = do
+  task <- oneTask . fromMaybe 0 . readText =<< Http.param "id"
+  file <- Http.files >>= \case
+    f : _ | f.size > 0 -> pure f
+    _ -> fail' 422 "Choose a file."
+  when (file.size > 5000000) $ fail' 413 "At most 5 MB, please."
+  name <- Crypto.randomHex 16
+  user <- me
+  let path = "tasks/" <> name
+  kept <- Storage.putUpload path file
+  unless kept $ fail' 422 "This kind of file can't be stored."
+  _ <- Db.insert "INSERT INTO files (task_id, user_id, name, path, size) VALUES (?, ?, ?, ?, ?)" [Db.p task.id, Db.p user, Db.p file.filename, Db.p path, Db.p file.size]
+  note ("added a file to " <> task.code)
+  Live.publish "board" ()
+  Http.redirect ("/?task=" <> tshow task.id)
+
+-- An address that opens it for a minute, for who is signed in
+-- @Route "GET" "/files/{id}"
+-- @Auth
+openFile :: Server ()
+openFile = do
+  i <- Http.param "id"
+  found <- Db.one "SELECT path FROM files WHERE id = ?" [Db.p (fromMaybe 0 (readText i) :: Int)] :: Server (Maybe Stored)
+  case found of
+    Nothing -> fail' 404 "This file is gone."
+    Just f -> Storage.url f.path 60 >>= Http.redirect
+
+-- ---- Columns ----
+
+colours :: [(Text, Text)]
+colours = [("#64748b", "grey"), ("#3b82f6", "blue"), ("#f59e0b", "orange"), ("#8b5cf6", "violet"), ("#10b981", "green"), ("#ec4899", "pink")]
+
+-- A new one with 0. For the limit, 0 is none
+-- @Rpc
+-- @Permission "columns.edit" label="Change columns and their limits" group="Board"
+saveColumn :: Int -> Text -> Text -> Int -> Server Board
+saveColumn i name color wip = do
+  here <- projectId
+  let n = T.strip name
+  when (T.null n || T.length n > 40) $ fail' 422 "A column has a name of at most 40 characters."
+  when (wip < 0 || wip > 50) $ fail' 422 "0 to 50, please; 0 is no limit."
+  when (color `notElem` map fst colours) $ fail' 422 "Choose one of the colours."
+  changed <- if i == 0
+    then Db.exec "INSERT INTO columns (project_id, name, color, wip, position) SELECT ?1, ?2, ?3, ?4, COALESCE(MAX(position), 0) + 1 FROM columns WHERE project_id = ?1 HAVING COUNT(*) < 12" [Db.p here, Db.p n, Db.p color, Db.p wip]
+    else Db.exec "UPDATE columns SET name = ?, color = ?, wip = ? WHERE id = ? AND project_id = ?" [Db.p n, Db.p color, Db.p wip, Db.p i, Db.p here]
+  when (changed == 0) $ fail' 404 "This column is gone, or there are twelve already."
+  changedBoard
+
+-- @Rpc
+-- @Permission "columns.edit"
+dropColumn :: Int -> Server Board
+dropColumn i = do
+  here <- projectId
+  gone <- Db.exec "DELETE FROM columns WHERE id = ? AND project_id = ? AND NOT is_done AND NOT EXISTS (SELECT 1 FROM tasks WHERE column_id = columns.id)" [Db.p i, Db.p here]
+  when (gone == 0) $ fail' 422 "Only an empty column can go, and not the last one."
+  changedBoard
+
+data Line = Line { code, title, columnName, priority, kind :: Text, points :: Int, assignee :: Maybe Text, due, labels :: Text }
+
+-- @Route "GET" "/tasks.csv"
+-- @Auth
+csv :: Server ()
+csv = do
+  here <- projectId
+  rows <- Db.query "SELECT t.code, t.title, c.name AS column_name, t.priority, t.kind, t.points, u.name AS assignee, t.due, t.labels FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id WHERE t.project_id = ? ORDER BY t.id" [Db.p here] :: Server [Line]
+  Http.respondCsv "tasks.csv" rows

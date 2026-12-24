@@ -31,11 +31,11 @@ import Language.Haskell.Syntax.Basic (FieldLabelString (..))
 data Info = Info
   { comps :: Map (String, String) Bool       -- ^ components, and whether only some may see them
   , rpcs :: Set (String, String)             -- ^ what the browser may call
-  , handlers :: Set (String, String)         -- ^ functions that end with Handler
+  , handlers :: Map (String, String) Int     -- ^ functions that end with Handler, and how many values they take
   }
 
 noInfo :: Info
-noInfo = Info Map.empty Set.empty Set.empty
+noInfo = Info Map.empty Set.empty Map.empty
 
 type E = LHsExpr GhcRn
 
@@ -66,7 +66,7 @@ rename inf unit g = case hs_valds g of
         let e = env c
             o = occ n
         fb <- if Map.member (m, o) inf.comps then componentF e (m ++ "." ++ o) (Map.findWithDefault False (m, o) inf.comps) f
-          else if Set.member (m, o) inf.handlers then browser e f
+          else if Map.member (m, o) inf.handlers then browser e f
           else serverE e f
         pure (b $> fb)
       _ -> do { c <- liftIO ((,) <$> newIORef 1 <*> newIORef Map.empty); serverE (env c) b }
@@ -595,9 +595,22 @@ browser env = walk one
             o' <- if isL ["=:"] o && isJust (rpc r) then fnE env (getLoc o) "<~" else pure o
             pure (OpApp t s o' r')
       e | Just (n, as) <- rpc (noLocA e) -> Just (ask n as)
+      e | (h, as@(_ : _)) <- spine (noLocA e), L l (HsVar _ (L _ f)) <- h, length as == takes f, ns@(_ : _) <- keep as -> Just (unLoc <$> snapshot l ns h as)
       HsDo t fl@(DoExpr _) (L l ss) | any acts ss -> Just (HsDo t fl . L l <$> mapM stmt ss)
       _ | isRpcName ex -> Nothing
       _ -> Nothing
+    -- move drag 0, where move changes drag before it uses its first value: it gets what drag was when it was called
+    takes f = case letOf env f of
+      Just b | b.acting, [L _ FunBind { fun_id = L _ f', fun_matches = mg }] <- bagToList (snd b.group), f' == f, L _ m : _ <- unLoc (mg_alts mg) -> length (m_pats m)
+             | otherwise -> -1
+      Nothing -> fromMaybe (-1) (Map.lookup (modOf f, occ f) env.info.handlers)
+    keep as | us <- used as, any (\n -> any (`is` n) assigns || maybe False acting (letOf env n)) us = []
+            | otherwise = [ n | n <- used as, n `elemNameSet` env.states || maybe False (\b -> b.moving && not (isFunction b)) (letOf env n) ]
+    isFunction b = or [ any (\(L _ m) -> not (null (m_pats m))) (unLoc (mg_alts (fun_matches f))) | L _ f@FunBind {} <- bagToList (snd b.group) ]
+    snapshot l ns h as = do
+      as' <- mapM (browser (addValues ns env { states = delListFromNameSet env.states ns, lets = filter (not . any (`elem` ns) . binders) env.lets })) as
+      k <- fnE env l "now"
+      foldM (\b n -> do { v <- browser env (var l n); pure (app (var l bindMName) [app k [v], lam l [n] b]) }) (app h as') ns
     isRpcName _ = False
     rpc e = case spine e of
       (h, [a]) | isL ["call"] h -> rpc a

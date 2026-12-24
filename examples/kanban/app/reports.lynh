@@ -1,0 +1,179 @@
+module App.Reports where
+
+import App.Accounts (me)
+import App.Board (projectId)
+
+-- ---- Work for later: the queue does it, and says how far it is ----
+
+data Asked = Asked { project, user :: Int }
+data Done = Done { text, file :: Text }
+data Job = Job { id :: Int, kind, status :: Text, progress :: Int, message, result :: Text } deriving (Show, Eq)
+
+-- Only one's own jobs: the live channel is of the account, and so is the list
+-- @Rpc
+-- @Auth
+myJobs :: Server [Job]
+myJobs = do
+  user <- me
+  there <- Db.value "SELECT COUNT(*) FROM sqlite_master WHERE name = 'lyn_jobs'" [] :: Server Int
+  if there == 0 then pure [] else
+    Db.query "SELECT id, type AS kind, status, progress, COALESCE(progress_msg, '') AS message, COALESCE(json_extract(NULLIF(result, ''), '$.text'), '') AS result FROM lyn_jobs WHERE owner_id = ? ORDER BY id DESC LIMIT 8" [Db.p (tshow user)]
+
+begin :: Text -> Server [Job]
+begin job = do
+  project <- projectId
+  user <- me
+  _ <- Queue.pushFor user job Asked { project, user }
+  myJobs
+
+step :: Asked -> Int -> Text -> Server ()
+step asked percent message = do
+  Queue.progress percent message
+  Live.publish ("user:" <> tshow asked.user) ()
+
+-- @Rpc
+-- @Permission "tasks.assign" label="Let tasks be shared out" group="Tasks"
+-- @RateLimit 10 60
+shareOut :: Server [Job]
+shareOut = begin "share out"
+
+data Open = Open { id :: Int, code :: Text }
+data Person = Person { id :: Int, name :: Text }
+
+-- Open tasks of the active sprint that nobody has go to whoever has the most room. Doing it twice changes nothing more
+-- @Job "share out"
+shareOutJob :: Asked -> Server Done
+shareOutJob asked = do
+  tasks <- Db.query "SELECT t.id, t.code FROM tasks t JOIN sprints s ON s.id = t.sprint_id JOIN columns c ON c.id = t.column_id WHERE t.project_id = ? AND s.status = 'active' AND NOT c.is_done AND t.assignee_id IS NULL ORDER BY t.points DESC, t.id" [Db.p asked.project] :: Server [Open]
+  step asked 10 (tshow (length tasks) <> " tasks")
+  given <- forM tasks $ \t ->
+    Db.one "SELECT u.id, u.name FROM users u LEFT JOIN tasks t ON t.assignee_id = u.id AND t.column_id IN (SELECT id FROM columns WHERE NOT is_done) WHERE u.capacity > 0 GROUP BY u.id ORDER BY COALESCE(SUM(t.points), 0) * 1.0 / u.capacity, u.id LIMIT 1" [] >>= \case
+      Nothing -> pure (t.code <> " for nobody")
+      Just who -> do
+        _ <- Db.exec "UPDATE tasks SET assignee_id = ? WHERE id = ? AND assignee_id IS NULL" [Db.p (who :: Person).id, Db.p t.id]
+        pure (t.code <> " for " <> who.name)
+  Live.publish "board" ()
+  step asked 100 "done"
+  pure (Done (if null given then "Every task had somebody." else T.intercalate ", " given) "")
+
+-- @Rpc
+-- @Permission "reports.export" label="Export a project" group="Reports"
+-- @RateLimit 10 60
+export :: Server [Job]
+export = begin "export"
+
+data Line = Line { code, title, columnName :: Text, sprint :: Maybe Text, priority :: Text, points :: Int, assignee :: Maybe Text, due, labels :: Text }
+
+-- Texts that a spreadsheet would take for a formula get a ' in front
+cell :: Text -> Text
+cell t = "\"" <> T.replace "\"" "\"\"" (if T.take 1 t `elem` ["=", "+", "-", "@"] then "'" <> t else t) <> "\""
+
+-- @Job "export"
+exportJob :: Asked -> Server Done
+exportJob asked = do
+  rows <- Db.query "SELECT t.code, t.title, c.name AS column_name, s.name AS sprint, t.priority, t.points, u.name AS assignee, t.due, t.labels FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN sprints s ON s.id = t.sprint_id LEFT JOIN users u ON u.id = t.assignee_id WHERE t.project_id = ? ORDER BY t.id" [Db.p asked.project] :: Server [Line]
+  step asked 50 (tshow (length rows) <> " tasks read")
+  name <- Crypto.randomHex 16
+  let path = "exports/" <> name <> ".csv"
+      line r = T.intercalate "," (map cell [r.code, r.title, r.columnName, fromMaybe "" r.sprint, r.priority, tshow r.points, fromMaybe "" r.assignee, r.due, r.labels])
+  _ <- Storage.put path (T.intercalate "\r\n" ("code,title,column,sprint,priority,points,assignee,due,labels" : map line rows))
+  step asked 100 "written"
+  pure (Done (tshow (length rows) <> " tasks") path)
+
+newtype Stored = Stored { path :: Maybe Text }
+
+-- Only who asked for it gets the file
+-- @Route "GET" "/exports/{id}"
+-- @Permission "reports.export"
+exported :: Server ()
+exported = do
+  i <- Http.param "id"
+  user <- me
+  job <- Db.one "SELECT json_extract(NULLIF(result, ''), '$.file') AS path FROM lyn_jobs WHERE id = ? AND type = 'export' AND status = 'completed' AND owner_id = ?" [Db.p (fromMaybe 0 (readText i) :: Int), Db.p (tshow user)] :: Server (Maybe Stored)
+  text <- maybe (pure Nothing) Storage.get (job >>= (.path))
+  case text of
+    Nothing -> fail' 404 "This export isn't there."
+    Just t -> do
+      Http.setHeader "Content-Disposition" "attachment; filename=\"tasks.csv\""
+      Http.respond 200 "text/csv; charset=utf-8" t
+
+-- ---- What is late, by mail ----
+
+data Late = Late { code, title, due, who :: Text }
+
+lateText :: Server Text
+lateText = do
+  late <- Db.query "SELECT t.code, t.title, t.due, COALESCE(u.name, 'nobody') AS who FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id WHERE NOT c.is_done AND t.due <> '' AND t.due < date('now') ORDER BY t.due" [] :: Server [Late]
+  pure $ if null late then "Nothing is late." else T.intercalate "\n" [ T.unwords [t.code, t.title <> ",", "due", t.due <> ",", t.who] | t <- late ]
+
+-- To the people who lead, not to an address that somebody types
+-- @Rpc
+-- @Permission "reports.mail" label="Send what is late to the leads" group="Reports"
+-- @RateLimit 5 60
+digest :: Server [Job]
+digest = begin "digest"
+
+newtype Lead = Lead { email :: Text }
+
+-- @Job "digest"
+digestJob :: Maybe Asked -> Server Done
+digestJob asked = do
+  text <- lateText
+  leads <- Db.query "SELECT email FROM users WHERE role IN ('admin', 'lead') ORDER BY id" [] :: Server [Lead]
+  forM_ leads $ \l -> do
+    sent <- Mail.send l.email "What is late" text
+    when sent $ void $ Db.insert "INSERT INTO digests (email, body) VALUES (?, ?)" [Db.p l.email, Db.p text]
+  forM_ asked $ \a -> step a 100 "sent"
+  pure (Done ("Sent to " <> tshow (length leads) <> " people") "")
+
+-- @Schedule "0 8 * * 1-5"
+everyMorning :: Server ()
+everyMorning = void $ Queue.push "digest" (Nothing :: Maybe Asked)
+
+-- ---- Insights ----
+
+data Count = Count { name :: Text, n, points :: Int } deriving (Show, Eq)
+data Event' = Event' { id :: Int, what, at :: Text, name :: Maybe Text } deriving (Show, Eq)
+data Sent = Sent { email, body, at :: Text } deriving (Show, Eq)
+data Insights = Insights { priorities, columns :: [Count], activity :: [Event'], lastMail :: Maybe Sent } deriving (Show, Eq)
+
+-- @Rpc
+-- @Permission "reports.see" label="See the insights" group="Reports"
+insights :: Server Insights
+insights = do
+  here <- projectId
+  priorities <- Db.query "SELECT t.priority AS name, COUNT(*) AS n, SUM(t.points) AS points FROM tasks t JOIN columns c ON c.id = t.column_id WHERE t.project_id = ? AND NOT c.is_done GROUP BY t.priority ORDER BY CASE t.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END" [Db.p here]
+  columns <- Db.query "SELECT c.name, COUNT(t.id) AS n, COALESCE(SUM(t.points), 0) AS points FROM columns c LEFT JOIN tasks t ON t.column_id = c.id WHERE c.project_id = ? GROUP BY c.id ORDER BY c.position" [Db.p here]
+  activity <- Db.query "SELECT a.id, a.what, a.at, u.name FROM activity a LEFT JOIN users u ON u.id = a.user_id WHERE a.project_id = ? ORDER BY a.id DESC LIMIT 30" [Db.p here]
+  lastMail <- Db.one "SELECT email, body, at FROM digests ORDER BY id DESC LIMIT 1" []
+  pure Insights { priorities, columns, activity, lastMail }
+
+data Member = Member { id :: Int, name, initials, title, color :: Text, capacity, points, done, tasks, urgent :: Int } deriving (Show, Eq)
+
+-- @Rpc
+-- @Auth
+team :: Server [Member]
+team = Db.query "SELECT u.id, u.name, substr(u.name, 1, 1) || substr(u.name, instr(u.name, ' ') + 1, 1) AS initials, u.title, u.color, u.capacity, COALESCE(SUM(CASE WHEN c.is_done = 0 THEN t.points END), 0) AS points, COALESCE(SUM(CASE WHEN c.is_done THEN t.points END), 0) AS done, COUNT(CASE WHEN c.is_done = 0 THEN 1 END) AS tasks, COUNT(CASE WHEN c.is_done = 0 AND t.priority = 'urgent' THEN 1 END) AS urgent FROM users u LEFT JOIN tasks t ON t.assignee_id = u.id LEFT JOIN columns c ON c.id = t.column_id GROUP BY u.id ORDER BY u.name" []
+
+-- ---- For the Admin Console ----
+
+data Glance = Glance { projects, tasks, late, people :: Int }
+
+-- @Admin title="At a glance" type="stats" group="Boards" order=1
+-- @Permission "admin.access"
+glance :: Server (Maybe Glance)
+glance = Db.one "SELECT (SELECT COUNT(*) FROM projects) AS projects, (SELECT COUNT(*) FROM tasks) AS tasks, (SELECT COUNT(*) FROM tasks t JOIN columns c ON c.id = t.column_id WHERE NOT c.is_done AND t.due <> '' AND t.due < date('now')) AS late, (SELECT COUNT(*) FROM users) AS people" []
+
+data AnyTask = AnyTask { code, title, columnName, priority :: Text, points :: Int, who :: Maybe Text, due :: Text }
+
+-- @Admin title="All tasks" type="table" group="Boards" order=2
+-- @Permission "admin.access"
+allTasks :: Server [AnyTask]
+allTasks = Db.query "SELECT t.code, t.title, c.name AS column_name, t.priority, t.points, u.name AS who, t.due FROM tasks t JOIN columns c ON c.id = t.column_id LEFT JOIN users u ON u.id = t.assignee_id ORDER BY t.id DESC LIMIT 500" []
+
+data Happened = Happened { at :: Text, name :: Maybe Text, what :: Text }
+
+-- @Admin title="What happened" type="log" group="Boards" order=3
+-- @Permission "admin.access"
+happened :: Server [Happened]
+happened = Db.query "SELECT a.at, u.name, a.what FROM activity a LEFT JOIN users u ON u.id = a.user_id ORDER BY a.id DESC LIMIT 200" []

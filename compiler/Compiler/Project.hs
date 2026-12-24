@@ -90,12 +90,12 @@ readNames c = do
           if sub then if "." `isPrefixOf` n || n `elem` ["node_modules", "dist-newstyle", "build"] then pure [] else walk (depth + 1) p
             else pure [p | takeExtension n `elem` exts, takeBaseName n /= "", not ("." `isPrefixOf` n)])
 
--- | ui/pages/index.lynh -> Ui.Pages.Index
+-- | ui/pages/index.lynh -> Ui.Pages.Index, size_check.lynh -> SizeCheck
 moduleNameOf :: FilePath -> String
 moduleNameOf f = intercalate "." (map part (splitDirectories (dropExtension f)))
   where part s = case map fix s of { c : r | isAlpha c -> camel (toUpper c : r); r -> 'P' : camel r }
         fix c = if isAlphaNum c || c `elem` "_'-" then c else '_'
-        camel = \case { '-' : c : r -> toUpper c : camel r; "-" -> ""; c : r -> c : camel r; [] -> [] }
+        camel = \case { '-' : c : r -> toUpper c : camel r; "-" -> ""; '_' : c : r | isAlphaNum c -> toUpper c : camel r; c : r -> c : camel r; [] -> [] }
 
 hasAnn :: String -> Fun -> Bool
 hasAnn n f = isJust (ann n f)

@@ -30,7 +30,7 @@ type Component = Server Html
 -- | A value that the page follows. In a component its name reads as the plain value.
 data State a = State { stateName :: !Text, stateValue :: a }
 
-infixr 1 =:, +=, -=, %=, <~
+infixr 2 =:, +=, -=, %=, <~
 
 onlyInMarkup :: String -> a
 onlyInMarkup what = error (what ++ " is used where the compiler of Lyn doesn't see it: it belongs into a component of a .lynh file")

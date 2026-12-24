@@ -67,6 +67,10 @@ form = do
           Left e -> problem =: e
           Right l -> do { sent =: l; problem =: ""; title =: "" }
         busy =: False
+      twiceN = n * 2
+      take' a b = do
+        n =: 0
+        steps =: [a, b, n]
       many = do
         let before = n
         n =: n + 1
@@ -83,6 +87,7 @@ form = do
       <p id="problem">{problem}</p>
       <button type="button" id="many" onClick={many}>many</button>
       <p id="steps">{tshow steps}</p>
+      <button type="button" id="taken" onClick={take' n twiceN}>taken</button>
     </form>
 
 data Secret = Secret { code :: Text, plain :: Text, owner :: Text } deriving (Show, Eq)
@@ -166,6 +171,8 @@ await p.submit('form'); await p.idle(60);
 same([p.text('#sent'), p.text('#problem'), p.find('[name=title]').value], ['Milk TWO', '', ''], 'a record goes to the server, a list comes back');
 await p.click('#many'); await p.idle(20);
 same(p.text('#steps'), '[1,20,1,2,3]', 'state in a handler is read when the line runs, a let keeps it');
+await p.click('#taken'); await p.idle(20);
+same(p.text('#steps'), '[20,40,0]', 'a function of a handler gets state as it was when it was called');
 await p.type('[name=title]', 'much too long a title');
 check(p.find('form button').disabled, 'an attribute follows');
 same(p.errors, [], 'no errors'); p.close();

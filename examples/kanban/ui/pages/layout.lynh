@@ -1,0 +1,49 @@
+import App.Accounts
+import App.Board (Project (..), projectId)
+
+newtype Colour = Colour { color :: Text }
+
+layout :: Html -> Component
+layout children = do
+  Page.stylesheet "/style.css"
+  who <- Auth.user
+  case who of
+    Nothing -> return <div class="app-shell auth-shell"><main class="main-area auth-main">{children}</main></div>
+    Just user -> do
+      path <- (.path) <$> Http.request
+      here <- projectId
+      reports <- Auth.isAllowed "reports.see"
+      projects <- Db.query "SELECT id, code, name, color FROM projects ORDER BY id" [] :: Server [Project]
+      mine <- Db.one "SELECT color FROM users WHERE id = ?" [Db.p user.id] :: Server (Maybe Colour)
+      let link to name = <a href={to} class={if path == to then "nav-item active" else "nav-item"}>{name :: Text}</a>
+      return
+        <div class="app-shell">
+          <aside class="sidebar">
+            <div class="brand"><span class="brand-mark">SF</span><div><div class="brand-name">SprintFlow</div><div class="brand-sub">An example of Lyn Haskell</div></div></div>
+            <nav class="nav-list">
+              {link "/" "Board"}
+              {link "/sprints" "Sprints"}
+              {link "/team" "Team"}
+              {if reports then link "/insights" "Insights" else mempty}
+            </nav>
+            <div class="nav-section">Projects</div>
+            <div class="proj-list">
+              {[ <a href={"/?project=" <> p.code} class={if p.id == here then "proj-item active" else "proj-item"}>
+                   <span class="dot" style={"background: " <> p.color}></span><span class="proj-name">{p.name}</span>
+                 </a> | p <- projects ]}
+            </div>
+            <div class="sidebar-spacer"></div>
+            <div class="persona-box">
+              <div class="persona-row">{avatar (Just user.name) (fmap (.color) mine)}<div class="persona-meta"><div class="persona-name">{user.name}</div><div class="persona-role">{user.role}</div></div></div>
+              <SignOutButton />
+            </div>
+          </aside>
+          <main class="main-area">{children}</main>
+        </div>
+
+signOutButton :: Component
+signOutButton = return <button type="button" class="btn btn-sm btn-ghost" onClick={do { signOut; navigate "/login"; reload }}>Sign out</button>
+
+-- @NotFound
+notFound :: Component
+notFound = return <div class="page"><h1>There is no such page</h1><p><a href="/">To the board</a></p></div>

@@ -1,0 +1,55 @@
+module App.Accounts where
+
+data Account = Account { id :: Int, email, name, role, passwordHash :: Text }
+
+-- @Init
+start :: Server ()
+start = do
+  Auth.grant "admin" ["*"]
+  Auth.grant "lead" ["tasks.*", "columns.edit", "sprints.edit", "reports.*"]
+  Auth.grant "member" ["tasks.edit", "reports.see"]
+  Live.allow "board" "auth"
+  Live.allow "user:*" "owner"
+  tables <- Db.value "SELECT COUNT(*) FROM sqlite_master WHERE name = 'users'" [] :: Server Int
+  if tables == 0 then Env.logValue ("There are no tables yet. Run: lynh migrate" :: Text) else do
+    without <- Db.value "SELECT COUNT(*) FROM users WHERE password_hash = ''" [] :: Server Int
+    when (without > 0) $ do
+      given <- Env.get "DEMO_PASSWORD" ""
+      password <- if T.null given then Crypto.randomHex 6 else pure given
+      hash <- Auth.hashPassword password
+      _ <- Db.exec "UPDATE users SET password_hash = ? WHERE password_hash = ''" [Db.p hash]
+      when (T.null given) $ Env.logValue ("The password of all accounts is " <> password <> ". Choose one with DEMO_PASSWORD in .env")
+
+-- A public demo sets DEMO_LOGIN=on: then the sign-in page shows the password of all accounts, DEMO_PASSWORD
+demoPassword :: Server Text
+demoPassword = do
+  shown <- Env.get "DEMO_LOGIN" ""
+  if shown == "on" then Env.get "DEMO_PASSWORD" "" else pure ""
+
+-- @Rpc
+-- @Public
+-- @RateLimit 10 60
+signIn :: Text -> Text -> Server ()
+signIn email password = do
+  found <- Db.one "SELECT * FROM users WHERE email = ?" [Db.p (T.toLower (T.strip email))] :: Server (Maybe Account)
+  good <- case found of
+    Just a -> Auth.verifyPassword password a.passwordHash
+    Nothing -> False <$ Auth.hashPassword password -- takes as long, so that nobody can find out who has an account
+  case found of
+    Just a | good -> Auth.login Auth.User { id = a.id, email = a.email, name = a.name, role = a.role }
+    _ -> fail' 422 "Wrong address or password."
+
+-- @Rpc
+-- @Public
+signOut :: Server ()
+signOut = Auth.logout
+
+-- | The id of who is signed in
+me :: Server Int
+me = maybe 0 (.id) <$> Auth.user
+
+avatar :: Maybe Text -> Maybe Text -> Html
+avatar name color = <span class="mini-avatar" style={"background: " <> fromMaybe "#64748b" color} title={fromMaybe "" name}>{maybe "?" initials name}</span>
+
+initials :: Text -> Text
+initials = T.concat . map (T.take 1) . T.words

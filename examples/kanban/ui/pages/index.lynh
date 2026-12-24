@@ -1,0 +1,172 @@
+import App.Accounts (avatar, me)
+import App.Board
+
+data Named = Named { id :: Int, name :: Text }
+
+-- @Page "/"
+-- @Auth
+index :: Component
+index = do
+  code <- Http.query "project"
+  unless (T.null code) $ choose code
+  here <- project
+  Page.title (here.name <> " - board")
+  mayEdit <- Auth.isAllowed "tasks.edit"
+  mayDelete <- Auth.isAllowed "tasks.delete"
+  mayLimit <- Auth.isAllowed "columns.edit"
+  mine <- me
+  people <- Db.query "SELECT id, name FROM users ORDER BY name" [] :: Server [Named]
+  sprints <- Db.query "SELECT id, name FROM sprints WHERE project_id = ? ORDER BY starts" [Db.p here.id] :: Server [Named]
+
+  board <- liveFrom "board" loadBoard
+  -- A task has an address: /?task=5
+  asked <- Http.query "task"
+  let first = listToMaybe [ t | t <- board.tasks, tshow t.id == asked ]
+  firstDetails <- maybe (pure (Details [] [] [])) (details . (.id)) first
+  form <- state first
+  more <- state firstDetails
+  search <- state ""
+  drag <- state (0 :: Int)
+  over <- state (0 :: Int)
+  adding <- state (0 :: Int)
+  draft <- state ""
+  words' <- state ""
+  item <- state ""
+  priority <- state ""
+  sprint <- state (0 :: Int)
+  onlyMine <- state False
+  column <- state (Nothing :: Maybe Column)
+
+  let matches t = T.toLower search `T.isInfixOf` T.toLower (T.unwords [t.title, t.code, fromMaybe "" t.who, t.labels])
+      found = [ t | t <- board.tasks, T.null priority || t.priority == priority, sprint == 0 || t.sprintId == Just sprint, not onlyMine || t.assigneeId == Just mine, matches t ]
+      doneColumns = [ c.id | c <- board.columns, c.isDone ]
+      openTasks = length (filter ((`notElem` doneColumns) . (.columnId)) board.tasks)
+      numbered = zip [0 :: Int ..] board.columns
+      move i to before = do
+        drag =: 0
+        over =: 0
+        when (i /= 0 && i /= before) $ board =: moveTask i to before
+      open t = do
+        form =: Just t
+        more =: details t.id
+        words' =: ""
+        item =: ""
+      put change = form %= fmap change
+      close = form =: Nothing
+  return
+    <div class="page">
+      <header class="page-head">
+        <div><h1>{here.name}</h1><p class="muted">{length board.tasks} tasks, {openTasks} open</p></div>
+        <div class="head-actions">{if mayLimit then <button type="button" class="btn btn-ghost" onClick={column =: Just (Column 0 "" "#3b82f6" 0 False)}>New column</button> else mempty}<a class="btn btn-ghost" href="/tasks.csv" data-reload>CSV</a></div>
+      </header>
+      <div class="toolbar">
+        <input type="search" class="search-input" placeholder="Search" value={search} onInput={\e -> search =: targetValue e} />
+        <div class="filter-group">
+          {[ <button type="button" class={if priority == x then "chip active" else "chip"} onClick={priority =: x}>{if T.null x then "all" else x}</button> | x <- ["", "urgent", "high", "medium", "low"] ]}
+          <button type="button" class={if onlyMine then "chip active" else "chip"} onClick={onlyMine =: not onlyMine}>mine</button>
+          <select class="compact-select" aria-label="Sprint" value={sprint} onChange={\e -> sprint =: fromMaybe 0 (readText (targetValue e))}>
+            <option value="0">every sprint</option>
+            {[ <option value={s.id}>{s.name}</option> | s <- sprints ]}
+          </select>
+        </div>
+      </div>
+      <section class="kanban-board">
+        {[ <div key={c.id} class={if over == c.id then "kanban-col drop-target" else "kanban-col"}
+             onDragOver={\e -> when mayEdit (preventDefault e >> over =: c.id)}
+             onDrop={\e -> preventDefault e >> move drag c.id 0}>
+             <div class="col-head">
+               <div class="row-gap">
+                 <span class="dot" style={"background: " <> c.color}></span>
+                 <h2 class="col-title">{c.name}</h2>
+                 <span class={if c.wip > 0 && length cards > c.wip then "col-count wip-warn" else "col-count"}>{length cards}{if c.wip > 0 then "/" <> tshow c.wip else ""}</span>
+               </div>
+               {if mayLimit then <button type="button" class="icon-btn" title="Change this column" onClick={column =: Just c}>#</button> else mempty}
+               {if mayEdit then <button type="button" class="icon-btn" title="Add a task" onClick={adding =: c.id >> draft =: ""}>+</button> else mempty}
+             </div>
+             {if adding == c.id then
+               <form class="quick-form" onSubmit={do { board =: addTask c.id draft; adding =: 0 }}>
+                 <input class="quick-input" placeholder="Title" value={draft} onInput={\e -> draft =: targetValue e} autofocus />
+                 <button class="btn btn-sm btn-primary">Add</button>
+               </form> else mempty}
+             <div class="col-cards">
+               {[ <article key={t.id} draggable={if mayEdit then "true" else "false"} class={"task-card prio-border-" <> t.priority}
+                    onDragStart={\e -> drag =: t.id >> setDragData t.code e}
+                    onDrop={\e -> preventDefault e >> stopPropagation e >> move drag c.id t.id}
+                    onClick={open t}>
+                    <div class="card-top"><span class="task-code">{t.code}</span><span class={"type-pill type-" <> t.kind}>{t.kind}</span><span class="pts-pill">{t.points}</span></div>
+                    <h3 class="card-title">{t.title}</h3>
+                    {if T.null t.labels then mempty else <div class="label-row">{[ <span class="label-chip">{l}</span> | l <- T.splitOn ", " t.labels ]}</div>}
+                    <div class="card-foot">
+                      <span class={if t.late && not c.isDone then "meta-tag meta-overdue" else "meta-tag"}>{t.due}</span>
+                      {if t.comments > 0 then <span class="meta-tag">{t.comments} comments</span> else mempty}
+                      {if t.checks > 0 then <span class={if t.checks == t.checked then "meta-tag meta-done" else "meta-tag"}>{t.checked}/{t.checks} done</span> else mempty}
+                      {if t.files > 0 then <span class="meta-tag">{t.files} files</span> else mempty}
+                      {[ <button type="button" class="move-btn" title="One column back" onClick={\e -> stopPropagation e >> move t.id to.id 0}>←</button> | mayEdit, (n, to) <- numbered, n == i - 1 ]}
+                      {[ <button type="button" class="move-btn" title="One column on" onClick={\e -> stopPropagation e >> move t.id to.id 0}>→</button> | mayEdit, (n, to) <- numbered, n == i + 1 ]}
+                      {avatar t.who t.whoColor}
+                    </div>
+                  </article> | t <- cards ]}
+             </div>
+           </div> | (i, c) <- numbered, let cards = filter ((== c.id) . (.columnId)) found ]}
+      </section>
+
+      {case form of
+        Nothing -> mempty
+        Just f ->
+          <div class="drawer-backdrop" onClick={close}>
+            <div class="drawer-panel" role="dialog" aria-modal="true" aria-label={f.code} onClick={\e -> stopPropagation e} onKeyDown={\e -> when (eventKey e == "Escape") close}>
+              <div class="drawer-head"><h2>{f.code}</h2><button type="button" class="icon-btn" title="Close" onClick={close}>×</button></div>
+              <div class="drawer-body">
+                <form class="stack" onSubmit={do { board =: saveTask f; close }}>
+                  <label class="field"><span>Title</span><input value={f.title} disabled={not mayEdit} onInput={\e -> put (\t -> t { title = targetValue e })} required /></label>
+                  <label class="field"><span>Description</span><textarea rows="3" value={f.about} disabled={not mayEdit} onInput={\e -> put (\t -> t { about = targetValue e })}></textarea></label>
+                  <div class="form-grid-3">
+                    <label class="field"><span>Priority</span><select value={f.priority} disabled={not mayEdit} onChange={\e -> put (\t -> t { priority = targetValue e })}>{[ <option value={x}>{x}</option> | x <- ["urgent", "high", "medium", "low" :: Text] ]}</select></label>
+                    <label class="field"><span>Type</span><select value={f.kind} disabled={not mayEdit} onChange={\e -> put (\t -> t { kind = targetValue e })}>{[ <option value={x}>{x}</option> | x <- ["feature", "bug", "chore", "spike" :: Text] ]}</select></label>
+                    <label class="field"><span>Points</span><input type="number" min="0" max="40" value={f.points} disabled={not mayEdit} onInput={\e -> put (\t -> t { points = fromMaybe 0 (readText (targetValue e)) })} /></label>
+                  </div>
+                  <div class="form-grid-3">
+                    <label class="field"><span>Who</span><select value={fromMaybe 0 f.assigneeId} disabled={not mayEdit} onChange={\e -> put (\t -> t { assigneeId = readText (targetValue e) })}><option value="0">nobody</option>{[ <option value={p.id}>{p.name}</option> | p <- people ]}</select></label>
+                    <label class="field"><span>Sprint</span><select value={fromMaybe 0 f.sprintId} disabled={not mayEdit} onChange={\e -> put (\t -> t { sprintId = readText (targetValue e) })}><option value="0">none</option>{[ <option value={s.id}>{s.name}</option> | s <- sprints ]}</select></label>
+                    <label class="field"><span>Due</span><input type="date" value={f.due} disabled={not mayEdit} onInput={\e -> put (\t -> t { due = targetValue e })} /></label>
+                  </div>
+                  <label class="field"><span>Labels</span><input placeholder="with commas between" value={f.labels} disabled={not mayEdit} onInput={\e -> put (\t -> t { labels = targetValue e })} /></label>
+                  <div class="row-between">
+                    {if mayDelete then <button type="button" class="btn btn-sm btn-danger" onClick={do { sure <- confirm "Delete this task?"; when sure (board =: removeTask f.id >> close) }}>Delete</button> else mempty}
+                    {if mayEdit then <button type="submit" class="btn btn-primary">Save</button> else mempty}
+                  </div>
+                </form>
+                <h3>To do</h3>
+                <div class="checklist">{[ <label key={k.id} class={if k.done then "check-row done" else "check-row"}><input type="checkbox" checked={k.done} disabled={not mayEdit} onChange={more =: tick f.id k.id} /><span>{k.text}</span></label> | k <- more.checks ]}</div>
+                {if mayEdit then <form class="inline-form new-check" onSubmit={do { more =: addCheck f.id item; item =: "" }}><input placeholder="One more thing" value={item} onInput={\e -> item =: targetValue e} /><button class="btn btn-sm">Add</button></form> else mempty}
+                <h3>Files</h3>
+                <div class="att-list">{[ <a key={a.id} class="att-item" href={"/files/" <> tshow a.id} data-reload><span>{a.name}</span><span class="small muted">{a.size `div` 1000 + 1} kB, {a.by}</span></a> | a <- more.files ]}</div>
+                {if mayEdit then <form class="inline-form new-file" method="post" enctype="multipart/form-data" action={"/tasks/" <> tshow f.id <> "/files"} data-reload><input type="file" name="file" aria-label="A file" required /><button class="btn btn-sm">Upload</button></form> else mempty}
+                <h3>Comments</h3>
+                {[ <div key={m.id} class="comment-card"><strong>{m.name}</strong> <span class="small muted">{m.at}</span><p>{m.body}</p></div> | m <- more.comments ]}
+                {if mayEdit then
+                  <form class="inline-form new-comment" onSubmit={do { more =: comment f.id words'; words' =: "" }}>
+                    <input placeholder="Write a comment" value={words'} onInput={\e -> words' =: targetValue e} /><button class="btn btn-sm btn-primary">Send</button>
+                  </form> else mempty}
+              </div>
+            </div>
+          </div>}
+
+      {case column of
+        Nothing -> mempty
+        Just c ->
+          <div class="modal-backdrop" onClick={column =: Nothing}><div class="modal-card" role="dialog" aria-modal="true" aria-label="Column" onClick={\e -> stopPropagation e}>
+            <div class="modal-head"><h2>{if c.id == 0 then "New column" else "Change the column"}</h2><button type="button" class="icon-btn" title="Close" onClick={column =: Nothing}>×</button></div>
+            <form class="stack" onSubmit={\e -> do { board =: saveColumn c.id (formValue "name" e) (formValue "color" e) (fromMaybe 0 (readText (formValue "wip" e))); column =: Nothing }}>
+              <label class="field"><span>Name</span><input name="name" maxlength="40" value={c.name} required /></label>
+              <div class="form-grid-2">
+                <label class="field"><span>Colour</span><select name="color" value={c.color}>{[ <option value={v}>{n}</option> | (v, n) <- colours ]}</select></label>
+                <label class="field"><span>At most (0 is no limit)</span><input name="wip" type="number" min="0" max="50" value={c.wip} /></label>
+              </div>
+              <div class="row-between">
+                {if c.id == 0 then <span></span> else <button type="button" class="btn btn-sm btn-danger" onClick={do { sure <- confirm "Delete this column?"; when sure (board =: dropColumn c.id >> column =: Nothing) }}>Delete</button>}
+                <button type="submit" class="btn btn-primary">Save</button>
+              </div>
+            </form>
+          </div></div>}
+    </div>

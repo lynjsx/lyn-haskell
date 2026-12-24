@@ -253,7 +253,8 @@ static LynVal *answer(const char *op, const LynVal *a, bool *end) {
     if (IS("cache.del")) { cache_del(S(a, 0)); return NULL; }
     if (IS("queue.push")) {
         if (!lyn_obj_has(app->jobs, S(a, 0))) { lyn_throw(500, "There is no function with this -- @Job"); return NULL; }
-        return NUM(queue_push(S(a, 0), A(a, 1), 0, lyn_arr_len(a) > 2 ? S(a, 2) : NULL));
+        size_t n = lyn_arr_len(a); /* the job, its value, a key, an owner, in how many seconds */
+        return NUM(lyn_queue_push(&app->queue, S(a, 0), A(a, 1), 0, n > 4 ? (int)lyn_as_int(A(a, 4), 0) : 0, n > 2 ? S(a, 2) : NULL, n > 3 ? S(a, 3) : NULL, 3));
     }
     if (IS("queue.get")) return queue_get(lyn_as_int(A(a, 0), 0));
     if (IS("queue.progress")) {

@@ -28,7 +28,7 @@ const EXPRESSIONS = [
   'fromMaybe 0 something', 'maybe "none" tshow nothing', 'either tshow id (Right text :: Either Int Text)', 'fst (n, text)', 'snd (n, text)', 'uncurry (+) (n, 1)', 'curry fst n text', 'flip (-) 1 n', '((+ 1) . (* 2)) n', '($ n) (+ 1)', '(`div` 2) n', '(subtract 3) n', 'id n', 'const n text', 'let f x = x + n in f 1', '(\\(a, b) -> a + b) (n, 1)', 'twice (+ 1) n', 'fact 5', 'fib 15', 'collatz 27', 'greet text n', 'labelOf shape', 'classify n', 'classify (-n)', 'ackermann 2 3',
   ...show(['mapMaybe (\\x -> if x > 1 then Just (x * x) else Nothing) list', 'catMaybes [nothing, something]', 'isJust something', 'isNothing something', 'fmap (+ 1) something', '(+) <$> something <*> Just 1', 'something >>= \\x -> if x > 100 then Nothing else Just (x + 1)', 'listToMaybe list', 'maybeToList something', 'fromJust something', 'lefts [Left 1, Right \'a\', Left n]', 'rights [Left n, Right \'a\']', 'partitionEithers [Left n, Right \'a\']', 'swap (n, text)', 'something <|> nothing', 'nothing == something', 'compare nothing something', '(n, text) < (n, utf)', 'max (Just n) Nothing', 'do { a <- something; b <- Just 2; pure (a * b) }', 'do { x <- list; y <- [x, 0]; pure (x + y) }', 'even <$> list', 'n == 7 && dec < 5', 'not (n == 7)', 'n /= 7', '(,) n <$> something', 'void something', 'getSum (foldMap Sum list)', 'getAll (foldMap (All . even) list)', 'concat <$> mapM (const something2) [1 :: Int, 2]']),
   // records, types of one's own, classes
-  'who.name', 'who.age + 1', 'name2 who', '(who { age = 99 }).age', 'let Person { name = x } = who in x', 'case who of { Person nm _ _ | T.length nm > 2 -> nm; _ -> "short" }', 'area shape', 'sum (map area shapes)', 'describe colour', 'describe n', 'who.home.street',
+  'who.name', '(Cup n "c").code', '(Cup n "c").size', '(Pot "p" "l" n).code', '(Pot "p" "l" n).size', '((Pot "p" "l" n) { lid = "m" }).lid', 'who.age + 1', 'name2 who', '(who { age = 99 }).age', 'let Person { name = x } = who in x', 'case who of { Person nm _ _ | T.length nm > 2 -> nm; _ -> "short" }', 'area shape', 'sum (map area shapes)', 'describe colour', 'describe n', 'who.home.street',
   ...show(['who { age = who.age + 1 }', 'who == who', 'who < who { age = 1 }', '[minBound .. maxBound :: Colour]', 'succ Red', 'fromEnum Blue', 'compare Red Blue', 'Red == colour', 'map fst (zip shapes [1 :: Int ..])', 'maximum [Red, Blue, Green]', 'toEnum 1 :: Colour', 'Total 1 <> Total 2', 'mconcat [Total 1, Total n]', 'tree', 'depth tree', 'fmap (+ 1) tree', 'sum tree', 'toList tree', 'foldr (:) [] tree', 'maximum tree']),
   // Map and Set
   'Map.findWithDefault 0 "b" order', 'Map.size order', 'sum (Map.elems order)', 'fromMaybe 0 (Map.lookup "a" order)', 'T.intercalate "," (Map.keys order)',
@@ -51,6 +51,7 @@ const MARKUP = [
 const HEAD = `module Ui.Pages.Index where
 
 import Control.Applicative ((<|>))
+import App.Two
 import Data.Char
 import Data.Either
 import Data.Foldable (toList)
@@ -203,6 +204,8 @@ const VIEWS = {
 };
 
 const dir = app('same', {
+  // two records with the same field, at another place
+  'app/two.lynh': 'module App.Two where\ndata Cup = Cup { size :: Int, code :: Text } deriving (Show, Eq)\ndata Pot = Pot { code, lid :: Text, size :: Int } deriving (Show, Eq)\n',
   'ui/pages/index.lynh': `${HEAD}
 -- @Page "/"
 home' :: Component

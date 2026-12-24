@@ -19,6 +19,7 @@ import GHC.Core.Class
 import GHC.Core.FVs
 import GHC.Plugins hiding ((<>), empty)
 import GHC.Types.Literal
+import GHC.Types.Name.Occurrence (fieldOcc_maybe)
 import GHC.Types.Tickish
 import GHC.Types.Unique (getKey)
 import Numeric (showHex)
@@ -48,7 +49,7 @@ moduleJs lynUnit g = (defs, parts)
     keys = Map.fromList (go Map.empty (map fst binds))
       where go _ [] = []
             go seen (b : r) = let o = occNameString (getOccName b)
-                                  k1 = topKey lynUnit m o
+                                  k1 = topKey lynUnit m (nameIn lynUnit m b)
                                   own = isRuntime k1 && any (`isPrefixOf` o) ["$c", "$d", "$s", "$W"] && not ("$dm" `isPrefixOf` o)
                                   k0 = if own then take 2 k1 ++ mangle (filter (/= '.') (moduleNameString (moduleName m))) ++ drop 1 k1 else k1
                                   n = Map.findWithDefault (0 :: Int) k0 seen
@@ -71,6 +72,13 @@ data Ctx = Ctx { cLyn :: Unit, cKeys :: Map Word64' String }
 -- | Is it in runtime/dist/haskell.js, and not in the app?
 isRuntime :: String -> Bool
 isRuntime k = take 2 k `elem` ["B$", "T$", "M$", "S$", "L$", "J$"]
+
+-- | Two records of a module may have a field of the same name: the constructor's name tells them apart
+nameIn :: Unit -> Module -> Var -> String
+nameIn lynUnit m v = case fieldOcc_maybe (getOccName v) of
+  Just con | moduleUnit m /= lynUnit, unitString (moduleUnit m) == "main" -> unpackFS con ++ "$" ++ o
+  _ -> o
+  where o = occNameString (getOccName v)
 
 topKey :: Unit -> Module -> String -> String
 topKey lynUnit m o
@@ -106,7 +114,7 @@ mangle = concatMap $ \case
 keyOf :: Ctx -> Id -> String
 keyOf ctx v = case Map.lookup (uq v) ctx.cKeys of
   Just k -> k
-  Nothing -> maybe ("?" ++ occNameString (getOccName v)) (\m -> topKey ctx.cLyn m (occNameString (getOccName v))) (nameModule_maybe (getName v))
+  Nothing -> maybe ("?" ++ occNameString (getOccName v)) (\m -> topKey ctx.cLyn m (nameIn ctx.cLyn m v)) (nameModule_maybe (getName v))
 
 refer :: String -> M String
 refer k = do

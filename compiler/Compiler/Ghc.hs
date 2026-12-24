@@ -165,7 +165,7 @@ plainMessages = nubBy (\a b -> msgFile a == msgFile b && msgLine a == msgLine b 
     own l | any (`isPrefixOf` dropWhile isSpace l) ["Expected:", "Actual:"] = replaceAll ": State " ": " l
           | otherwise = l
     explain s
-      | Just (f, ty) <- fieldOf s = if isVar ty then "GHC can't tell what has the field " ++ f ++ " here: give the value a type, for example items <- Db.query ... :: Server [Item]" else ty ++ " has no field " ++ f
+      | Just (f, ty) <- fieldOf s = if isVar ty then "GHC can't tell what has the field " ++ f ++ " here: give the value a type, for example items <- Db.query ... :: Server [Item]" else ty ++ " has no field " ++ f ++ (case splitAt (fromMaybe 0 (elemIndex '.' (reverse ty))) (reverse ty) of { (n@(_ : _), _ : m) -> ", or its fields aren't imported: import " ++ reverse m ++ " (" ++ reverse n ++ " (..))"; _ -> "" })
       | "Ambiguous type variable" `isPrefixOf` s, Just u <- after "arising from a use of ‘" s, name <- takeWhile (/= '’') u =
           "GHC can't tell which type " ++ name ++ " gives here: write it, for example " ++ (if "Db." `isPrefixOf` name then "item <- " ++ name ++ " ... :: Server " ++ (case name of { "Db.one" -> "(Maybe Item)"; "Db.value" -> "Int"; _ -> "[Item]" }) else "(" ++ name ++ " ... :: Int)")
       | Just ty <- wanted "ToHtml" s = "Markup can't show " ++ ty ++ " as it is: show one of its fields, or tshow of it"

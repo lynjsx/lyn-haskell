@@ -1,0 +1,132 @@
+import App.Accounts (me)
+import App.Board (Project (..), project)
+import App.Plan
+import App.Reports hiding (Asked (..))
+
+-- @Page "/sprints"
+-- @Auth
+sprints :: Component
+sprints = do
+  Page.title "Sprints"
+  may <- Auth.isAllowed "sprints.edit"
+  mayEdit <- Auth.isAllowed "tasks.edit"
+  mayShare <- Auth.isAllowed "tasks.assign"
+  today <- Env.today
+  here <- project
+  plan <- liveFrom "board" loadPlan
+  drag <- state (0 :: Int)
+  adding <- state False
+  said <- state ""
+  let put sprint = do
+        let task = drag
+        drag =: 0
+        when (task /= 0) $ plan =: putInto task sprint
+      title :: Row -> Html
+      title t = <div class="row-gap"><span class={"prio-dot prio-" <> t.priority}></span><span class="task-code">{t.code}</span><a href={"/?task=" <> tshow t.id}>{t.title}</a></div>
+      later = [ t | t <- plan.tasks, isNothing t.sprintId ]
+  return
+    <div class="page">
+      <header class="page-head"><h1>Sprints of {here.name}</h1><div class="head-actions">
+        {if mayShare then <button type="button" class="btn btn-ghost" title="The open tasks of the active sprint that nobody has go to who has the most room" onClick={do { _ <- shareOut; said =: "The tasks are shared out in a moment. See Insights." }}>Share out</button> else mempty}
+        {if may then <button type="button" class="btn btn-primary" onClick={adding =: True}>New sprint</button> else mempty}
+      </div></header>
+      {if T.null said then mempty else <p class="alert alert-ok">{said}</p>}
+      <div class="sprint-stack">
+        {[ <section key={s.id} class="panel sprint" onDragOver={\e -> when (mayEdit && s.status /= "completed") (preventDefault e)} onDrop={\e -> preventDefault e >> put s.id}>
+             <div class="row-between">
+               <div><h2>{s.name} <span class={"pill pill-" <> s.status}>{s.status}</span></h2><p class="small muted">{s.starts} to {s.ends}. {s.goal}</p></div>
+               <div class="row-gap">
+                 <strong>{s.done}/{s.points} points</strong>
+                 {if may && s.status == "planned" then <button type="button" class="btn btn-sm btn-primary" onClick={plan =: turnSprint s.id "active"}>Start</button> else mempty}
+                 {if may && s.status == "active" then <button type="button" class="btn btn-sm btn-ghost" onClick={do { sure <- confirm "End it? What isn't done goes on in the next sprint."; when sure (plan =: turnSprint s.id "completed") }}>End</button> else mempty}
+               </div>
+             </div>
+             <progress max={max 1 s.points} value={s.done}></progress>
+             <div class="sprint-rows">
+               {[ <div key={t.id} class={if t.isDone then "sprint-row row-done" else "sprint-row"} draggable={if mayEdit && s.status /= "completed" then "true" else "false"} onDragStart={\e -> drag =: t.id >> setDragData t.code e}>
+                    {title t}
+                    <div class="row-gap"><span class="pts-pill">{t.points}</span><span class="small muted">{t.who}</span>{if mayEdit && s.status /= "completed" then <button type="button" class="btn btn-sm btn-ghost" onClick={plan =: putInto t.id 0}>Later</button> else mempty}</div>
+                  </div> | t <- plan.tasks, t.sprintId == Just s.id ]}
+             </div>
+           </section> | s <- plan.sprints ]}
+      </div>
+      {if null plan.sprints then <p class="muted">This project has no sprints.</p> else mempty}
+      <section class="panel later" onDragOver={\e -> when mayEdit (preventDefault e)} onDrop={\e -> preventDefault e >> put 0}>
+        <h2>For later</h2>
+        <div class="sprint-rows">
+          {[ <div key={t.id} class="sprint-row" draggable={if mayEdit then "true" else "false"} onDragStart={\e -> drag =: t.id >> setDragData t.code e}>
+               {title t}
+               <div class="row-gap"><span class="pts-pill">{t.points}</span>{[ <button type="button" class="btn btn-sm btn-ghost" onClick={plan =: putInto t.id s.id}>Into {s.name}</button> | mayEdit, s <- plan.sprints, s.status == "active" ]}</div>
+             </div> | t <- later ]}
+        </div>
+      </section>
+      {if adding then
+        <div class="modal-backdrop" onClick={adding =: False}><div class="modal-card" role="dialog" aria-modal="true" aria-label="New sprint" onClick={\e -> stopPropagation e}>
+          <div class="modal-head"><h2>New sprint</h2><button type="button" class="icon-btn" title="Close" onClick={adding =: False}>×</button></div>
+          <form id="sprint" class="stack" onSubmit={\e -> do { plan =: createSprint (NewSprint (formValue "name" e) (formValue "goal" e) (formValue "starts" e) (formValue "ends" e)); adding =: False }}>
+            <label class="field"><span>Name</span><input name="name" maxlength="60" required /></label>
+            <label class="field"><span>Goal</span><input name="goal" maxlength="200" /></label>
+            <div class="form-grid-2">
+              <label class="field"><span>Starts</span><input name="starts" type="date" value={today} required /></label>
+              <label class="field"><span>Ends</span><input name="ends" type="date" required /></label>
+            </div>
+            <button type="submit" class="btn btn-primary">Plan it</button>
+          </form>
+        </div></div> else mempty}
+    </div>
+
+-- @Page "/team"
+-- @Auth
+teamPage :: Component
+teamPage = do
+  Page.title "Team"
+  people <- liveFrom "board" team
+  return
+    <div class="page">
+      <header class="page-head"><h1>Team</h1><p class="muted">Open points against what each one can take</p></header>
+      <div class="team-grid">
+        {[ <section key={u.id} class="panel">
+             <div class="row-gap"><span class="mini-avatar" style={"background: " <> u.color}>{u.initials}</span><div><strong>{u.name}</strong><div class="small muted">{u.title}</div></div></div>
+             <p>{u.tasks} open tasks, {u.points} of {u.capacity} points</p>
+             <progress max={max 1 u.capacity} value={u.points}></progress>
+             <p class="small muted">{u.done} points done, {u.urgent} urgent{if u.points > u.capacity then <span class="text-danger"> too much</span> else mempty}</p>
+           </section> | u <- people ]}
+      </div>
+    </div>
+
+-- @Page "/insights"
+-- @Permission "reports.see"
+insightsPage :: Component
+insightsPage = do
+  Page.title "Insights"
+  mayExport <- Auth.isAllowed "reports.export"
+  mayMail <- Auth.isAllowed "reports.mail"
+  here <- project
+  user <- me
+  see <- liveFrom "board" insights
+  jobs <- liveFrom ("user:" <> tshow user) myJobs
+  return
+    <div class="page">
+      <header class="page-head"><h1>Insights of {here.name}</h1><div class="head-actions">
+        {if mayMail then <button type="button" class="btn btn-ghost" onClick={jobs =: digest}>Mail what is late</button> else mempty}
+        {if mayExport then <button type="button" class="btn btn-primary" onClick={jobs =: export}>Export</button> else mempty}
+      </div></header>
+      <div class="two-col">
+        <section class="panel"><h2>Open tasks</h2><div class="bar-list">{[ <div class="bar-row"><div class="row-between small"><strong>{p.name}</strong><span>{p.n}</span></div><progress max="20" value={p.n}></progress></div> | p <- see.priorities ]}</div></section>
+        <section class="panel"><h2>Columns</h2><div class="bar-list">{[ <div class="bar-row"><div class="row-between small"><strong>{c.name}</strong><span>{c.n} tasks, {c.points} points</span></div><progress max="40" value={c.points}></progress></div> | c <- see.columns ]}</div></section>
+      </div>
+      <div class="two-col">
+        <section class="panel"><h2>What happened</h2><div class="activity-list">{[ <div key={a.id} class="activity-row"><div><strong>{a.name}</strong> {a.what}</div><span class="small muted">{a.at}</span></div> | a <- see.activity ]}</div></section>
+        <section class="panel"><h2>Your jobs</h2>
+          {if null jobs then <p class="muted">Nothing yet.</p> else mempty}
+          {[ <div key={j.id} class="job-box">
+               <div class="row-between"><strong>{j.kind}</strong><span class={"pill pill-" <> j.status}>{j.status}</span></div>
+               <progress max="100" value={j.progress}></progress><div class="small muted">{j.message}</div>
+               {if j.status == "completed" then <div class="small ok-text">{j.result}{if j.kind == "export" then <a href={"/exports/" <> tshow j.id} data-reload> Download</a> else mempty}</div> else mempty}
+             </div> | j <- jobs ]}
+          <p class="small muted">Each working day at eight, what is late goes to the leads.</p>
+          {case see.lastMail of { Nothing -> mempty; Just m -> <pre class="mail-preview">{m.body}</pre> }}
+        </section>
+      </div>
+      <SizeCheck />
+    </div>
