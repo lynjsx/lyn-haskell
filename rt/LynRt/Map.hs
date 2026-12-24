@@ -28,8 +28,9 @@ fromListWith' f = fromListWithKey' (\_ a b -> f a b)
 fromListWithKey' :: Ord k => (k -> a -> a -> a) -> [(k, a)] -> Map' k a
 fromListWithKey' f l = Map' (go (L.sortBy (\a b -> compare (fst a) (fst b)) l))
   where go = \case { (k, a) : (j, b) : r | k == j -> go ((k, f k b a) : r); x : r -> x : go r; [] -> [] }
-fromAscList', fromDistinctAscList' :: Ord k => [(k, a)] -> Map' k a
-fromAscList' = fromList'
+fromAscList' :: Eq k => [(k, a)] -> Map' k a
+fromAscList' l = Map' (go l) where go = \case { (a, _) : r@((b, _) : _) | a == b -> go r; x : r -> x : go r; [] -> [] }
+fromDistinctAscList' :: [(k, a)] -> Map' k a
 fromDistinctAscList' = Map'
 insert' :: Ord k => k -> a -> Map' k a -> Map' k a
 insert' = insertWith' const
@@ -70,6 +71,8 @@ toList' = l_
 assocs' = l_
 toAscList' = l_
 toDescList' = reverse . l_
+keysSet' :: Map' k a -> [k]
+keysSet' = map fst . l_
 keys' :: Map' k a -> [k]
 keys' = map fst . l_
 elems' :: Map' k a -> [a]

@@ -16,9 +16,11 @@ empty' :: Set' a
 empty' = Set' []
 singleton' :: a -> Set' a
 singleton' a = Set' [a]
-fromList', fromAscList', fromDistinctAscList' :: Ord a => [a] -> Set' a
+fromList' :: Ord a => [a] -> Set' a
+fromAscList' :: Eq a => [a] -> Set' a
+fromDistinctAscList' :: [a] -> Set' a
 fromList' l = Set' (go (L.sort l)) where go = \case { a : b : r | a == b -> go (b : r); a : r -> a : go r; [] -> [] }
-fromAscList' = fromList'
+fromAscList' l = Set' (go l) where go = \case { a : r@(b : _) | a == b -> go r; x : r -> x : go r; [] -> [] }
 fromDistinctAscList' = Set'
 toList', toAscList', elems', toDescList' :: Set' a -> [a]
 toList' (Set' l) = l

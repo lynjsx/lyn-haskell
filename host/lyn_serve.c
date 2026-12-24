@@ -152,7 +152,7 @@ static int worker(const char *dir, int listen_fd, int ready, int alive, bool aga
     LynVal *errors = NULL;
     LynApp *app = lyn_app_load(dir, &errors);
     if (!app) {
-        lyn_print_errors(errors);
+        if (!getenv("LYN_APP_ERRORS")) lyn_print_errors(errors); /* (lynh dev has said them) */
         app = again || getenv("LYN_APP_ERRORS") ? lyn_app_broken(dir, errors) : NULL;
         lyn_free(errors);
         if (!app) return EXIT_NO_START;

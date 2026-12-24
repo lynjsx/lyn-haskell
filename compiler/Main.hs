@@ -23,16 +23,15 @@ import System.Environment
 import System.Exit
 import System.FilePath
 import System.IO
-import System.Posix.Process (executeFile, exitImmediately)
-import System.Posix.Signals
-import System.Posix.Types (ProcessID)
+import System.Posix.Process (executeFile)
 import System.Process
 
 main :: IO ()
 main = do
   mapM_ (`hSetEncoding` utf8) [stdin, stdout, stderr]
   hSetBuffering stdout LineBuffering
-  getArgs >>= \case
+  -- (GHC turns the signals into an exception, whose words say nothing to anybody)
+  handle (\e -> if any (`isPrefixOf` displayException (e :: SomeException)) ["signal: ", "user interrupt"] then exitWith (ExitFailure 130) else throwIO e) $ getArgs >>= \case
     [] -> help
     [c] | c `elem` ["help", "--help", "-h"] -> help
         | c `elem` ["version", "--version", "-v"] -> putStrLn toolVersion
@@ -191,12 +190,6 @@ dev r = do
         killChild
         (_, _, _, p) <- createProcess (proc prog ("serve" : d : words')) { delegate_ctlc = False }
         modifyMVar_ child (const (pure (Just (p, prog))))
-      quit = do
-        pid <- readMVar child >>= maybe (pure Nothing) (getPid . fst)
-        mapM_ (signalProcess sigTERM) (pid :: Maybe ProcessID)
-        mapM_ (\_ -> readMVar child >>= maybe (pure ()) (void . waitForProcess . fst)) pid
-        exitImmediately (ExitFailure 130)
-  forM_ [sigINT, sigTERM, sigHUP] $ \s -> installHandler s (CatchOnce (void (forkIO quit))) Nothing
   let say es = do
         T.writeFile (errs ++ ".new") (T.decodeUtf8 (encode (JList (map (errJson c0) es))))
         renameFile (errs ++ ".new") errs

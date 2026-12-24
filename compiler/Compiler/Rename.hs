@@ -39,7 +39,7 @@ noInfo = Info Map.empty Set.empty Set.empty
 
 type E = LHsExpr GhcRn
 
-data LetB = LetB { group :: (RecFlag, LHsBinds GhcRn), sigs :: [LSig GhcRn], binders :: [Name], copied, moving :: Bool }
+data LetB = LetB { group :: (RecFlag, LHsBinds GhcRn), sigs :: [LSig GhcRn], binders :: [Name], copied, moving, acting :: Bool }
 
 data Env = Env
   { info :: Info, here :: String, counter :: IORef Int, keyNumbers :: IORef (Map (Word64, Maybe String) Int), lyn :: String -> TcM Name
@@ -171,8 +171,9 @@ addLets bs env = case bs of
     where one e (r, b) = let ns = namesOf b
                              us = used b
                              mov = any (movingName e) us || any (is "on") us
+                             act = actsIn e us
                              html = any (\n -> is "el" n || is "embed" n || is "txt" n) us
-                         in e { lets = LetB (r, b) [s | s <- ss, about ns s] ns (mov || html || isFun b) mov : lets e }
+                         in e { lets = LetB (r, b) [s | s <- ss, about ns s] ns (mov || html || isFun b || act) mov act : lets e }
   _ -> env
   where
     isFun b = or [ any (\(L _ m) -> not (null (m_pats m))) (unLoc (mg_alts (fun_matches f))) | L _ f@FunBind {} <- bagToList b ]
@@ -180,6 +181,19 @@ addLets bs env = case bs of
       TypeSig _ xs _ -> any ((`elem` ns) . unLoc) xs
       InlineSig _ x _ -> unLoc x `elem` ns
       _ -> False
+
+-- | Is it something to do in the browser? A let may hold that: let add by = n =: n + by
+actsIn :: Env -> [Name] -> Bool
+actsIn env = any (\n -> any (`is` n) assigns || maybe False acting (letOf env n))
+
+-- | What a let or where holds, on the server
+letsE :: Env -> HsLocalBinds GhcRn -> TcM (HsLocalBinds GhcRn)
+letsE env0 = \case
+  bs@(HsValBinds x (XValBindsLR (NValBinds groups ss))) -> do
+    let env = addLets bs env0
+    groups' <- forM groups $ \(r, b) -> (,) r <$> if actsIn env (used b) then browser env b else serverE env b
+    HsValBinds x . XValBindsLR . (`NValBinds` ss) <$> pure groups'
+  bs -> serverE env0 bs
 
 addValues :: [Name] -> Env -> Env
 addValues ns env = env { values = extendNameSetList env.values ns }
@@ -202,7 +216,7 @@ componentF env name guarded f = do
     let env1 = addValues (collectPatsBinders CollNoDictBinders (m_pats m)) env
         GRHSs x gs wh = m_grhss m
         env2 = addLets wh env1
-    wh' <- serverE env1 wh
+    wh' <- letsE env1 wh
     gs' <- forM gs $ \(L gl (GRHS gx guards body)) -> do
       guards' <- serverE env2 guards
       let env3 = addValues (collectLStmtsBinders CollNoDictBinders guards) env2
@@ -224,7 +238,7 @@ tailE env e@(L l x) = case x of
   HsDo t fl@(DoExpr _) (L sl ss) -> L l . HsDo t fl . L sl <$> stmts env ss
   HsApp t f a | isReturn f -> L l . HsApp t f <$> markup env a
   OpApp t f o a | isBase ["$"] o, isReturn f -> L l . OpApp t f o <$> markup env a
-  HsLet t bs a -> do { bs' <- serverE env bs; L l . HsLet t bs' <$> tailE (addLets bs env) a }
+  HsLet t bs a -> do { bs' <- letsE env bs; L l . HsLet t bs' <$> tailE (addLets bs env) a }
   HsIf t c a b
     | moves env c -> decided
     | otherwise -> L l <$> (HsIf t <$> serverE env c <*> tailE env a <*> tailE env b)
@@ -283,7 +297,7 @@ alts k env mg = do
     let env1 = addValues (collectPatsBinders CollNoDictBinders (m_pats m)) env
         GRHSs x gs wh = m_grhss m
         env2 = addLets wh env1
-    wh' <- serverE env1 wh
+    wh' <- letsE env1 wh
     gs' <- mapM (grhs k env2) gs
     pure (L ml m { m_grhss = GRHSs x gs' wh' })
   pure mg { mg_alts = mg_alts mg $> as }
@@ -317,7 +331,7 @@ stmts env (L l s : rest) = case s of
     e' <- serverE env e
     (L l (BindStmt x p e') :) <$> stmts (addValues (collectPatBinders CollNoDictBinders p) env) rest
   LetStmt x bs -> do
-    bs' <- serverE env bs
+    bs' <- letsE env bs
     (L l (LetStmt x bs') :) <$> stmts (addLets bs env) rest
   LastStmt x e a b -> do
     e' <- tailE env e
@@ -359,7 +373,7 @@ markup env e@(L l x) = case x of
   HsIf t c a b | not (moves env c) -> L l <$> (HsIf t <$> serverE env c <*> markup env a <*> markup env b)
   HsMultiIf t gs | not (any (\(L _ (GRHS _ g _)) -> moves env g) gs) -> L l . HsMultiIf t <$> forM gs (grhs markup env)
   HsCase t s mg | not (moves env s) -> do { s' <- serverE env s; L l . HsCase t s' <$> alts markup env mg }
-  HsLet t bs a -> do { bs' <- serverE env bs; L l . HsLet t bs' <$> markup (addLets bs env) a }
+  HsLet t bs a -> do { bs' <- letsE env bs; L l . HsLet t bs' <$> markup (addLets bs env) a }
   HsApp {} | (h, as) <- spine e -> case as of
     [n, tag, attrs, kids] | isL ["el"] h -> do
       attrs' <- each (attribute env n) attrs

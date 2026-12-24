@@ -354,21 +354,25 @@ notElem' :: (Foldable t, Eq a) => a -> t a -> Bool
 notElem' x t = not (elem x t)
 find' :: Foldable t => (a -> Bool) -> t a -> Maybe a
 find' p = foldr (\x r -> if p x then Just x else r) Nothing
-mapM_', traverse_' :: (Foldable t, Monad m) => (a -> m b) -> t a -> m ()
+mapM_' :: (Foldable t, Monad m) => (a -> m b) -> t a -> m ()
 mapM_' f = foldr (\x r -> f x >> r) (return ())
-traverse_' = mapM_'
-forM_', for_' :: (Foldable t, Monad m) => t a -> (a -> m b) -> m ()
+traverse_' :: (Foldable t, Applicative m) => (a -> m b) -> t a -> m ()
+traverse_' f = foldr (\x r -> f x *> r) (pure ())
+forM_' :: (Foldable t, Monad m) => t a -> (a -> m b) -> m ()
+for_' :: (Foldable t, Applicative m) => t a -> (a -> m b) -> m ()
 forM_' t f = mapM_' f t
-for_' t f = mapM_' f t
-sequence_', sequenceA_' :: (Foldable t, Monad m) => t (m a) -> m ()
+for_' t f = traverse_' f t
+sequence_' :: (Foldable t, Monad m) => t (m a) -> m ()
+sequenceA_' :: (Foldable t, Applicative m) => t (m a) -> m ()
 sequence_' = foldr (>>) (return ())
-sequenceA_' = sequence_'
+sequenceA_' = foldr (*>) (pure ())
 foldM' :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m b
 foldM' f z t = go z (toList t) where go a = \case { [] -> return a; x : r -> f a x >>= \b -> go b r }
 foldM_' :: (Foldable t, Monad m) => (b -> a -> m b) -> b -> t a -> m ()
 foldM_' f z t = foldM' f z t >> return ()
-forM', for' :: (Traversable t, Applicative m) => t a -> (a -> m b) -> m (t b)
-forM' t f = traverse f t
+for' :: (Traversable t, Applicative m) => t a -> (a -> m b) -> m (t b)
+forM' :: (Traversable t, Monad m) => t a -> (a -> m b) -> m (t b)
+forM' t f = mapM f t
 for' t f = traverse f t
 dm'sequenceA :: (Traversable t, Applicative f) => t (f a) -> f (t a)
 dm'sequenceA = traverse id
@@ -403,10 +407,12 @@ infixr 1 >=>, <=<
 (f >=> g) x = f x >>= g
 (<=<) :: Monad m => (b -> m c) -> (a -> m b) -> a -> m c
 (g <=< f) x = f x >>= g
-liftM', liftA' :: Monad f => (a -> b) -> f a -> f b
+liftM' :: Monad f => (a -> b) -> f a -> f b
+liftA' :: Applicative f => (a -> b) -> f a -> f b
 liftM' = fmap
 liftA' = fmap
-liftM2', liftA2' :: Monad f => (a -> b -> c) -> f a -> f b -> f c
+liftM2' :: Monad f => (a -> b -> c) -> f a -> f b -> f c
+liftA2' :: Applicative f => (a -> b -> c) -> f a -> f b -> f c
 liftM2' = liftA2
 liftA2' = liftA2
 ap' :: Monad m => m (a -> b) -> m a -> m b
@@ -415,21 +421,27 @@ filterM' :: Applicative m => (a -> m Bool) -> [a] -> m [a]
 filterM' p = list_foldr' (\x -> liftA2 (\ok -> if ok then (x :) else id) (p x)) (pure [])
 zipWithM' :: Applicative m => (a -> b -> m c) -> [a] -> [b] -> m [c]
 zipWithM' f a b = sequenceA (zipWith f a b)
-zipWithM_' :: Monad m => (a -> b -> m c) -> [a] -> [b] -> m ()
-zipWithM_' f a b = sequence_' (zipWith f a b)
+zipWithM_' :: Applicative m => (a -> b -> m c) -> [a] -> [b] -> m ()
+zipWithM_' f a b = sequenceA_' (zipWith f a b)
 replicateM' :: Applicative m => Int -> m a -> m [a]
 replicateM' n a = if n <= 0 then pure [] else liftA2 (:) a (replicateM' (n - 1) a)
-replicateM_' :: Monad m => Int -> m a -> m ()
-replicateM_' n a = if n <= 0 then return () else a >> replicateM_' (n - 1) a
-forever' :: Monad m => m a -> m b
-forever' a = a >> forever' a
+replicateM_' :: Applicative m => Int -> m a -> m ()
+replicateM_' n a = if n <= 0 then pure () else a *> replicateM_' (n - 1) a
+forever' :: Applicative m => m a -> m b
+forever' a = a *> forever' a
 guard' :: Alternative f => Bool -> f ()
 guard' c = if c then pure () else empty
 mapAndUnzipM' :: Applicative m => (a -> m (b, c)) -> [a] -> m ([b], [c])
 mapAndUnzipM' f l = fmap unzip (traverse f l)
-mapAccumL', mapAccumR' :: (s -> a -> (s, b)) -> s -> [a] -> (s, [b])
-mapAccumL' f s = \case { [] -> (s, []); x : r -> let { (s1, y) = f s x; (s2, ys) = mapAccumL' f s1 r } in (s2, y : ys) }
-mapAccumR' f s = \case { [] -> (s, []); x : r -> let { (s1, ys) = mapAccumR' f s r; (s2, y) = f s1 x } in (s2, y : ys) }
+mapAccumL', mapAccumR' :: Traversable t => (s -> a -> (s, b)) -> s -> t a -> (s, t b)
+mapAccumL' f s0 t = let StL g = traverse (\a -> StL (\s -> f s a)) t in g s0
+mapAccumR' f s0 t = let StR g = traverse (\a -> StR (\s -> f s a)) t in g s0
+newtype StL s a = StL (s -> (s, a))
+instance Functor (StL s) where fmap f (StL g) = StL (\s -> let (s1, a) = g s in (s1, f a))
+instance Applicative (StL s) where { pure a = StL (\s -> (s, a)); StL f <*> StL g = StL (\s -> let { (s1, h) = f s; (s2, a) = g s1 } in (s2, h a)); liftA2 f (StL a) (StL b) = StL (\s -> let { (s1, x) = a s; (s2, y) = b s1 } in (s2, f x y)) }
+newtype StR s a = StR (s -> (s, a))
+instance Functor (StR s) where fmap f (StR g) = StR (\s -> let (s1, a) = g s in (s1, f a))
+instance Applicative (StR s) where { pure a = StR (\s -> (s, a)); StR f <*> StR g = StR (\s -> let { (s1, a) = g s; (s2, h) = f s1 } in (s2, h a)); liftA2 f (StR a) (StR b) = StR (\s -> let { (s1, y) = b s; (s2, x) = a s1 } in (s2, f x y)) }
 
 dm'replace :: Functor f => a -> f b -> f a
 dm'replace a = fmap (const a)
@@ -623,6 +635,8 @@ infixl 7 %
 (%) :: Integral a => a -> a -> Ratio a
 a % b | b == 0 = failJ "Ratio has zero denominator"
       | otherwise = let { x = a * signum b; y = abs b; g = gcd' x y } in (x `quot` g) :% (y `quot` g)
+mkRationalBase10' :: Rational -> Integer -> Rational
+mkRationalBase10' (a :% b) n = if n < 0 then a % (b * 10 ^ negate n) else (a * 10 ^ n) % b
 numerator', denominator' :: Ratio a -> a
 numerator' (a :% _) = a
 denominator' (_ :% b) = b

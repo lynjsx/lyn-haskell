@@ -338,6 +338,14 @@
     });
   };
 
+  H.B$$fSemigroupFUN = t(function () { return H.B$$fSemigroupFun; });
+  H.B$$fMonoidFUN = t(function () { return H.B$$fMonoidFun; });
+  H.B$$fFunctorFUN = t(function () { return H.B$$fFunctorFun; });
+  H.B$$fApplicativeFUN = t(function () { return H.B$$fApplicativeFun; });
+  H.B$$fMonadFUN = t(function () { return H.B$$fMonadFun; });
+  H.B$getSum = H.B$getProduct = H.B$getAll = H.B$getAny = H.B$getFirst = H.B$getLast = H.B$getMax = H.B$getMin = H.B$getDown = H.B$getDual = H.B$appEndo = H.B$getConst = H.B$runIdentity = function (x) { return e(x); };
+  H.L$many = function (l) { return c(3, [l]); };
+
   /* read: what stands in a field, as readMaybe understands it */
   function reader(re, f) { return { read: function (x) { x = x.trim(); while (/^\(.*\)$/.test(x)) x = x.slice(1, -1).trim(); return re.test(x) ? f(x) : undefined; } }; }
   function whole(fix) { return reader(/^-?\s*\d+$/, function (x) { return fix(BigInt(x.replace(/\s/g, ""))); }); }
@@ -350,11 +358,14 @@
 
   /* the names of types, constructors and fields (GHC.Generics) */
   function named(sym) { return s(typeof e(sym) === "string" ? e(sym) : str(sym)); }
-  H.B$$fConstructorMetaCons = function (sym, fix, rec) { return { conName: function () { return named(sym); }, conFixity: function () { return n(0); }, conIsRecord: function () { return e(rec) === true; } }; };
-  H.B$$fSelectorMetaSel = function (name) { return { selName: function () { var m = e(name); return m.t === 1 ? named(m.a[0]) : NIL; } }; };
+  H.B$$fConstructorMetaCons = function (sym, fix, rec) { return { conName: function (p) { return named(sym); }, conFixity: function (p) { return n(0); }, conIsRecord: function (p) { return e(rec) === true; } }; };
+  H.B$$fConstructorMetaMetaCons = H.B$$fConstructorMetaCons;
+  H.B$$fSelectorMetaMetaSel = function (name, unpacked, strict, decided) { return { selName: function (p) { var m = e(name); return m.t === 1 ? named(m.a[0]) : NIL; } }; };
   H.B$$fSingIMaybeJust = function (sym) { return c(1, [sym]); };
   H.B$$fSingIMaybeNothing = NOTHING;
   H.B$$fSingISymbola = function (sym) { return sym; };
+  H.B$$fSingIFixityIInfixI = function (assoc, sym) { return n(1); };
+  H.B$$fSingIAssociativityRightAssociative = H.B$$fSingIAssociativityLeftAssociative = H.B$$fSingIAssociativityNotAssociative = n(0);
   H.B$$fSingIBoolTrue = true;
   H.B$$fSingIBoolFalse = false;
   ["SourceUnpackednessNoSourceUnpackedness", "SourceStrictnessNoSourceStrictness", "SourceStrictnessSourceStrict", "DecidedStrictnessDecidedLazy", "DecidedStrictnessDecidedStrict", "DecidedStrictnessDecidedUnpack", "FixityIPrefixI"].forEach(function (k) { H["B$$fSingI" + k] = n(0); });

@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings, LambdaCase #-}
 -- | Data.Text for the browser, where a Text is a string of JavaScript. Characters count as in Haskell, not as UTF-16.
 module LynRt.Text where
+import GHC.Stack (HasCallStack)
 import Data.Char
 import Data.List qualified as L
 import Data.Text (Text)
@@ -28,10 +29,10 @@ uncons' :: Text -> Maybe (Char, Text)
 uncons' t = case unpackJ t of { [] -> Nothing; c : r -> Just (c, packJ r) }
 unsnoc' :: Text -> Maybe (Text, Char)
 unsnoc' t = case unpackJ t of { [] -> Nothing; l -> Just (packJ (init l), last l) }
-head', last' :: Text -> Char
+head', last' :: HasCallStack => Text -> Char
 head' t = head (unpackJ t)
 last' t = last (unpackJ t)
-tail', init' :: Text -> Text
+tail', init' :: HasCallStack => Text -> Text
 tail' = via tail
 init' = via init
 null' :: Text -> Bool
@@ -48,7 +49,7 @@ intersperse' :: Char -> Text -> Text
 intersperse' c = via (L.intersperse c)
 reverse' :: Text -> Text
 reverse' = via reverse
-replace' :: Text -> Text -> Text -> Text
+replace' :: HasCallStack => Text -> Text -> Text -> Text
 replace' = replaceT
 toUpper', toLower', toCaseFold', toTitle' :: Text -> Text
 toUpper' = upperT
@@ -74,7 +75,7 @@ concatMap' f t = concatT (map f (unpackJ t))
 any', all' :: (Char -> Bool) -> Text -> Bool
 any' p t = any p (unpackJ t)
 all' p t = all p (unpackJ t)
-maximum', minimum' :: Text -> Char
+maximum', minimum' :: HasCallStack => Text -> Char
 maximum' t = maximum (unpackJ t)
 minimum' t = minimum (unpackJ t)
 take', drop', takeEnd', dropEnd' :: Int -> Text -> Text
@@ -99,10 +100,10 @@ span', break', partition' :: (Char -> Bool) -> Text -> (Text, Text)
 span' p t = two (span p (unpackJ t))
 break' p t = two (break p (unpackJ t))
 partition' p t = two (L.partition p (unpackJ t))
-breakOn', breakOnEnd' :: Text -> Text -> (Text, Text)
+breakOn', breakOnEnd' :: HasCallStack => Text -> Text -> (Text, Text)
 breakOn' n t = case splitT n t of { [a] -> (a, ""); a : r -> (a, appendT n (joinT n r)); [] -> (t, "") }
 breakOnEnd' n t = case reverse (splitT n t) of { [a] -> ("", a); a : r -> (appendT (joinT n (reverse r)) n, a); [] -> ("", t) }
-splitOn' :: Text -> Text -> [Text]
+splitOn' :: HasCallStack => Text -> Text -> [Text]
 splitOn' = splitT
 split' :: (Char -> Bool) -> Text -> [Text]
 split' p t = go (unpackJ t) where go s = let (a, r) = break p s in packJ a : (case r of { [] -> []; _ : q -> go q })
@@ -125,12 +126,14 @@ elem' :: Char -> Text -> Bool
 elem' c t = elem c (unpackJ t)
 find' :: (Char -> Bool) -> Text -> Maybe Char
 find' p t = L.find p (unpackJ t)
-index' :: Text -> Int -> Char
+index' :: HasCallStack => Text -> Int -> Char
 index' t n = unpackJ t !! n
 findIndex' :: (Char -> Bool) -> Text -> Maybe Int
 findIndex' p t = L.findIndex p (unpackJ t)
-count' :: Text -> Text -> Int
+count' :: HasCallStack => Text -> Text -> Int
 count' n t = length (splitT n t) - 1
+zipWith' :: (Char -> Char -> Char) -> Text -> Text -> Text
+zipWith' f a b = packJ (zipWith f (unpackJ a) (unpackJ b))
 zip' :: Text -> Text -> [(Char, Char)]
 zip' a b = zip (unpackJ a) (unpackJ b)
 replicate' :: Int -> Text -> Text

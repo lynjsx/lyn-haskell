@@ -97,7 +97,7 @@ codeUntil component inBraces start0 = go False (0 :: Int) id start0
             | isAlpha c || c == '_' ->
                 let (t, r) = name s
                     key = t `elem` keywords
-                in tok p (if key then KKeyword else KName) t >> go (not key || t == "_") depth (o . (t ++)) (advs p t, r)
+                in tok p (if key then KKeyword else KName) t >> go (not key && t `notElem` ["return", "pure"] || t == "_") depth (o . (t ++)) (advs p t, r)
             | symbol c ->
                 let (t0, _) = span symbol s
                     t = cut t0
@@ -109,7 +109,7 @@ codeUntil component inBraces start0 = go False (0 :: Int) id start0
       _ -> t
     startsWith f = \case { c : _ -> f c; _ -> False }
     isTag operand p s = case drop 1 s of
-      '>' : r -> not operand && case r of { '\n' : _ -> True; '<' : _ -> True; _ -> False } && p >= begin
+      '>' : r -> not operand && case r of { '\n' : _ -> True; '<' : _ -> True; '{' : _ -> True; _ -> False } && p >= begin
       c : _ | isAlpha c -> not operand || looksLikeTag (drop 1 s)
       _ -> False
     -- after a value: "return <p>" is markup, "a <b" isn't
@@ -141,7 +141,7 @@ comment p0 = go (0 :: Int) id p0
       '-' : '}' : r | n == 1 -> pure (o "-}", (advs p "-}", r))
                     | otherwise -> go (n - 1) (o . ("-}" ++)) (advs p "-}") r
       c : r -> go n (o . (c :)) (adv p c) r
-      [] -> stop p0 "This comment has no -}"
+      [] -> stop p0 "This comment has no -} (a hole that begins with a minus has a blank before it: { -n})"
 
 string :: Pos -> String -> M (String, In)
 string p0 s0 = go ('"' :) (adv p0 '"') (drop 1 s0)
