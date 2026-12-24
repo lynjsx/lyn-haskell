@@ -1,0 +1,9 @@
+{
+  "name": "lyn-haskell-dev",
+  "private": true,
+  "description": "Tools for working on Lyn Haskell itself. Apps made with Lyn Haskell don't need Node.",
+  "type": "module",
+  "devDependencies": {
+    "jsdom": "29.1.1"
+  }
+}

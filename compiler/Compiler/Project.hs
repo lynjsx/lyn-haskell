@@ -1,7 +1,7 @@
 -- | An app: its files, what stands in them, and the Haskell that is made of each.
 module Compiler.Project
   ( Config (..), Module (..), Fun (..), Ann (..), Data (..), Source (..), App (..), Err (..), Wire (..)
-  , readConfig, readApp, analyse, isComponent, annArgs, hasAnn, ann, exts, nearest, qualified, moduleNameOf, preludeImports, guarded, isRpc
+  , readConfig, readApp, readNames, analyse, isComponent, annArgs, hasAnn, ann, exts, nearest, qualified, moduleNameOf, preludeImports, guarded, isRpc
   ) where
 
 import Compiler.Front hiding (body)
@@ -67,11 +67,15 @@ readConfig dir0 = do
 
 -- | Every source file once, sorted
 readApp :: Config -> IO [Source]
-readApp c = do
+readApp c = readNames c >>= mapM (\s -> do
+  t <- T.readFile (c.root </> s.rel)
+  pure s { content = T.unpack (fromMaybe t (T.stripPrefix (T.pack "\xFEFF") t)) })
+
+-- | The same without what stands in them
+readNames :: Config -> IO [Source]
+readNames c = do
   found <- concat <$> mapM (walk (0 :: Int)) (c.sources ++ maybeToList c.pages ++ [c.components])
-  forM (nub (sort (map normalise found))) $ \f -> do
-    t <- T.readFile (c.root </> f)
-    pure (Source f (T.unpack (fromMaybe t (T.stripPrefix (T.pack "\xFEFF") t))))
+  pure [ Source f "" | f <- nub (sort (map normalise found)) ]
   where
     walk depth d = do
       let full = c.root </> d
