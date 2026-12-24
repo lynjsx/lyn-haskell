@@ -26,7 +26,7 @@ makeRuntime :: FilePath -> FilePath -> Int -> IO [String]
 makeRuntime home0 ghcLib n = withCurrentDirectory home0 $ do
   let home = "" -- so that no folder of this computer gets into the file
       out = home </> "build/rt"
-      libMods = ["Lyn.Html", "Lyn.Server", "Lyn.Wire", "Lyn.Json", "Lyn"]
+      libMods = ["Lyn.Html", "Lyn.Server", "Lyn.Wire", "Lyn.Json", "Lyn", "Lyn.Auth"]
       rtMods = ["LynRt.Types", "LynRt.Base", "LynRt.Text", "LynRt.Map", "LynRt.Set"]
       job = Job { libdir = ghcLib, packageDb = home </> "build/db", outDir = out, srcDir = home </> "rt", jsDir = out </> "js", optimise = False, link = False, output = "", typesTo = Nothing, linkArgs = []
                 , targets = rtMods ++ libMods, jobInfo = Nothing, threads = n

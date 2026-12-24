@@ -1,4 +1,4 @@
-{-# LANGUAGE FieldSelectors, TypeFamilies, OverloadedStrings #-}
+{-# LANGUAGE MultiWayIf, FieldSelectors, TypeFamilies, OverloadedStrings #-}
 -- | What Lyn changes in a file after GHC has found every name and before it checks the types: what follows state becomes
 -- a function that the browser runs too, with exactly the values it needs. Every expression keeps its place in the file.
 module Compiler.Rename (Info (..), noInfo, rename) where
@@ -458,7 +458,10 @@ blockOf env e = do
 -- ------------------------------------------------------------------------------------------------ what the browser runs
 
 data Cond = Cond Bool E | Pat E (LMatch GhcRn E)
+  | Needed [Name]   -- in a let: only when one of its names is needed
+  | RowsOf Name     -- not a condition: the value is gone through, and this is what each row is called
 
+-- (the outermost comes last: it is asked first, since if isJust x then fromJust x ... may count on it)
 type Key = (Name, Maybe (FastString, E))   -- a value, or one field of it
 
 -- | An expression with everything it needs from around it: state, values, and the lets that it stands on
@@ -474,7 +477,10 @@ closure env e0 = do
       sts = [ n | n <- needed, n `elemNameSet` env.states ]
       isValue n = n `elemNameSet` env.values || maybe False (not . copied) (letOf env n)
       whole = foldr (\b x -> L l (HsLet noExtField (HsValBinds noAnn (XValBindsLR (NValBinds [group b] (sigs b)))) x)) e0 copies
-      occurs = [ (k, cs) | (k@(n, _), cs) <- places isValue whole, isValue n ]
+      everywhere = places isValue whole
+      occurs = [ (k, cs) | (k@(n, _), cs) <- everywhere, isValue n ]
+      uses n = [ cs | ((m, _), cs) <- everywhere, m == n ]
+      known = Known (plainLets whole) uses
       wholes = nub [ n | ((n, Nothing), _) <- occurs ]
       keys = [ (n, Nothing) | n <- wholes ] ++ nubKeys [ k | (k@(n, Just _), _) <- occurs, n `notElem` wholes ]
       nubKeys = Map.elems . Map.fromList . map (\k@(n, f) -> ((getKey (nameUnique n), unpackFS . fst <$> f), k))
@@ -489,17 +495,27 @@ closure env e0 = do
   body <- browser env plain
   d <- fnE env l "dyn"
   let start = app d [lam l (map nameOfKey keys ++ sts) body]
+      -- of rows that are only gone through, the fields that are used, with what must hold for each
+      rowsOf (_, Just _) = Nothing
+      rowsOf (n, Nothing) = case [ [ r | RowsOf r <- take 1 cs ] | ((m, Nothing), cs) <- occurs, m == n ] of
+        rss | all (not . null) rss, us <- [ u | r <- concat rss, u@((m, _), _) <- places (== r) whole, m == r ], all (isJust . snd . fst) us ->
+                Just (Map.toList (Map.fromListWith (++) [ (unpackFS f, [cs]) | ((_, Just (f, _)), cs) <- us ]))
+        _ -> Nothing
   numbered <- forM keys $ \k@(n, f) -> do
-    i <- liftIO (atomicModifyIORef' env.keyNumbers (\m -> let q = (getKey (nameUnique n), unpackFS . fst <$> f) in case Map.lookup q m of { Just i -> (m, i); Nothing -> (Map.insert q (Map.size m + 1) m, Map.size m + 1) }))
+    i <- liftIO (atomicModifyIORef' env.keyNumbers (\m -> let q = (getKey (nameUnique n), if isJust (rowsOf k) then Just ("rows " ++ show (Map.size m)) else unpackFS . fst <$> f) in case Map.lookup q m of { Just i -> (m, i); Nothing -> (Map.insert q (Map.size m + 1) m, Map.size m + 1) }))
     pure (i, k)
   withCaps <- foldM (\acc (i, k@(n, f)) -> do
       let conds = [ cs | (k', cs) <- occurs, sameKey k k' ]
-      may <- mapM (fmap (conj l) . mapM (possible env l True)) conds
+          holds = mapM (fmap (conj l) . mapM (possible env known l) . reverse)
+      may <- holds conds
       value <- serverE env (maybe (var l n) snd f)
       let allowed = nub' may
-      if any isTrue allowed || null allowed
-        then do { c <- fnE env l "cap"; pure (app c [intE l i, value, acc]) }
-        else do { c <- fnE env l "capIf"; pure (app c [disj l allowed, intE l i, value, acc]) })
+      if | Just fs <- rowsOf k -> do
+             fs' <- forM fs $ \(g, css) -> do { ok <- disj l <$> holds css; pure (if isTrue ok then str l g else L l (HsPar noExtField (L l (HsIf noExtField ok (str l g) (str l ""))))) }
+             c <- fnE env l "capRows"
+             pure (app c [disj l allowed, list l fs', intE l i, value, acc])
+         | any isTrue allowed || null allowed -> do { c <- fnE env l "cap"; pure (app c [intE l i, value, acc]) }
+         | otherwise -> do { c <- fnE env l "capIf"; pure (app c [disj l allowed, intE l i, value, acc]) })
     start numbered
   foldM (\acc n -> do { c <- fnE env l "capState"; pure (app c [str l (occ n), var l n, acc]) }) withCaps sts
   where
@@ -547,15 +563,28 @@ places isValue = go []
           OpApp _ a o b | isBase ["&&"] o -> go cs a ++ go (Cond True a : cs) b
                         | isBase ["||"] o -> go cs a ++ go (Cond False a : cs) b
           HsMultiIf _ gs -> guards cs gs
+          HsLam _ _ mg | [L _ m] <- unLoc (mg_alts mg), [L _ (GRHS _ [] b)] <- grhssGRHSs (m_grhss m) -> go cs (m_pats m) ++ go cs b
           HsCase _ s mg -> go cs s ++ concat [ go (Pat s m : cs) (grhssLocalBinds (m_grhss (unLoc m))) ++ guards (Pat s m : cs) (grhssGRHSs (m_grhss (unLoc m))) | m <- unLoc (mg_alts mg) ]
           HsApp _ f a | (h, [c]) <- spine f, isBase ["when", "guard"] h -> go cs c ++ go (Cond True c : cs) a
                       | (h, [c]) <- spine f, isBase ["unless"] h -> go cs c ++ go (Cond False c : cs) a
           HsDo _ fl (L _ ss) | listy fl, (rest, L _ (LastStmt _ e _ _) : _) <- break isLast ss ->
-            go cs rest ++ go ([ Cond True g | L _ (BodyStmt _ g _ _) <- rest ] ++ cs) e
+            concatMap (rows cs) rest ++ go ([ Cond True g | L _ (BodyStmt _ g _ _) <- rest ] ++ cs) e
           _ -> concat (gmapQ (go cs) x)
+      | Just Refl <- eqT @b @(HsLocalBinds GhcRn), HsValBinds _ (XValBindsLR (NValBinds groups _)) <- x =
+          concat [ go (if strict b then cs else Needed (namesOf b) : cs) (bagToList b) | (_, b) <- groups ]
+      | Just Refl <- eqT @b @(GRHSs GhcRn E) = go cs (grhssLocalBinds x) ++ guards cs (grhssGRHSs x)
       | Just Refl <- eqT @b @NameSet = []
       | Just Refl <- eqT @b @SrcSpanAnnA = []
       | otherwise = concat (gmapQ (go cs) x)
+    -- let !x = ... is worked out in any case
+    strict b = or [ case unLoc d of
+      PatBind { pat_lhs = L _ BangPat {} } -> True
+      FunBind { fun_matches = mg } -> or [ True | L _ m <- unLoc (mg_alts mg), FunRhs { mc_strictness = SrcStrict } <- [m_ctxt m] ]
+      _ -> False | d <- bagToList b ]
+    rows :: [Cond] -> ExprLStmt GhcRn -> [(Key, [Cond])]
+    rows cs st = case st of
+      L _ (BindStmt _ (L _ (VarPat _ (L _ r))) from) | L _ (HsVar _ (L _ n)) <- strip from, isValue n -> [((n, Nothing), RowsOf r : cs)]
+      _ -> go cs st
     listy = \case { ListComp -> True; MonadComp -> True; _ -> False }
     isLast = \case { L _ LastStmt {} -> True; _ -> False }
     guards :: [Cond] -> [LGRHS GhcRn E] -> [(Key, [Cond])]
@@ -564,28 +593,58 @@ places isValue = go []
       let gs = [ c | L _ (BodyStmt _ c _ _) <- g ]
       in go cs g ++ go (map (Cond True) gs ++ cs) b ++ guards ([ Cond False c | [c] <- [gs], length g == 1 ] ++ cs) r
 
--- | Can this hold at all? What state decides, can. The server works the rest out before it sends a value.
-possible :: Env -> SrcSpanAnnA -> Bool -> Cond -> TcM E
-possible env l pol0 = \case
-  Cond p c -> go (p == pol0) c
-  Pat s m | known s, GRHSs {} <- m_grhss (unLoc m) -> do
-              s' <- serverE env s
-              let L ml mt = m
-                  yes = L ml mt { m_grhss = GRHSs (grhssExt (m_grhss mt)) [ L gl (GRHS gx [] (bool l True)) | L gl (GRHS gx _ _) <- take 1 (grhssGRHSs (m_grhss mt)) ] (EmptyLocalBinds noExtField) }
-                  no = mkSimpleMatch CaseAlt [noLocA (WildPat noExtField)] (bool l False)
-              pure (L l (HsPar noExtField (L l (HsCase CaseAlt s' (mkMatchGroup (Generated OtherExpansion DoPmc) (noLocA [yes, no]))))))
-          | otherwise -> pure (bool l True)
+-- | What the lets of an expression hold, and what must hold where a name is used
+data Known = Known { plains :: [(Name, E)], usesOf :: Name -> [[Cond]] }
+
+-- | let x = e, without parameters and guards
+plainLets :: E -> [(Name, E)]
+plainLets = go
   where
-    known c = not (moves env c) && all here (used c)
+    go :: forall b. Data b => b -> [(Name, E)]
+    go x | Just Refl <- eqT @b @(HsBind GhcRn), FunBind { fun_id = L _ n, fun_matches = mg } <- x, [L _ m] <- unLoc (mg_alts mg), null (m_pats m)
+         , GRHSs _ [L _ (GRHS _ [] e)] (EmptyLocalBinds _) <- m_grhss m = (n, e) : go e
+         | Just Refl <- eqT @b @NameSet = []
+         | Just Refl <- eqT @b @SrcSpanAnnA = []
+         | otherwise = concat (gmapQ go x)
+
+-- | Can this hold at all? What state decides, can. The server works the rest out before it sends a value.
+possible :: Env -> Known -> SrcSpanAnnA -> Cond -> TcM E
+possible env known0 l = cond (8 :: Int) []
+  where
+    yes' = bool l True
+    -- deep: lets of lets of lets, each used twice, would grow without an end. What isn't worked out counts as possible
+    cond deep seen = \case
+      Cond p c -> go deep p c
+      RowsOf _ -> pure yes'
+      Needed ns
+        | deep == 0 || any (`elem` seen) ns -> pure yes'
+        | uses <- concatMap known0.usesOf ns -> if length uses > 6 || any null uses then pure yes'
+            else disj l <$> mapM (fmap (conj l) . mapM (cond (deep - 1) (ns ++ seen)) . reverse) uses
+      Pat s m | here' s, GRHSs {} <- m_grhss (unLoc m) -> do
+                  s' <- serverE env s
+                  let L ml mt = m
+                      yes = L ml mt { m_grhss = GRHSs (grhssExt (m_grhss mt)) [ L gl (GRHS gx [] yes') | L gl (GRHS gx _ _) <- take 1 (grhssGRHSs (m_grhss mt)) ] (EmptyLocalBinds noExtField) }
+                      no = mkSimpleMatch CaseAlt [noLocA (WildPat noExtField)] (bool l False)
+                  pure (L l (HsPar noExtField (L l (HsCase CaseAlt s' (mkMatchGroup (Generated OtherExpansion DoPmc) (noLocA [yes, no]))))))
+              | otherwise -> pure yes'
+    here' c = not (moves env c) && all here (used c)
     here n = isJust (nameModule_maybe n) || n `elemNameSet` env.values || isJust (letOf env n)
-    go p c = case strip c of
+    go :: Int -> Bool -> E -> TcM E
+    go deep p c = case strip c of
       L _ (OpApp _ a o b)
-        | isBase ["&&"] o -> (\x y -> if p then conj l [x, y] else disj l [x, y]) <$> go p a <*> go p b
-        | isBase ["||"] o -> (\x y -> if p then disj l [x, y] else conj l [x, y]) <$> go p a <*> go p b
-      L _ (HsApp _ f a) | isBase ["not"] f -> go (not p) a
-      _ | not (known c) -> pure (bool l True)
+        | isBase ["&&"] o -> (\x y -> if p then conj l [x, y] else disj l [x, y]) <$> go deep p a <*> go deep p b
+        | isBase ["||"] o -> (\x y -> if p then disj l [x, y] else conj l [x, y]) <$> go deep p a <*> go deep p b
+        | isBase ["==", "/="] o, Just (t, a') <- truth a b -> go deep (p == (t == isBase ["=="] o)) a'
+      L _ (HsApp _ f a) | isBase ["not"] f -> go deep (not p) a
+      L _ (HsIf _ q a b) | deep > 0 -> do
+        [y, a', n, b'] <- sequence [go (deep - 1) True q, go (deep - 1) p a, go (deep - 1) False q, go (deep - 1) p b]
+        pure (disj l [conj l [y, a'], conj l [n, b']])
+      L _ (HsVar _ (L _ n)) | not (here' c), deep > 0, Just d <- lookup n known0.plains -> go (deep - 1) p d
+      _ | not (here' c) -> pure yes'
         | p -> par <$> serverE env c
         | otherwise -> (\c' -> L l (HsPar noExtField (L l (HsIf noExtField c' (bool l False) (bool l True))))) <$> serverE env c
+    truth a b = case (isBool a, isBool b) of { (Just t, _) -> Just (t, b); (_, Just t) -> Just (t, a); _ -> Nothing }
+    isBool e = case strip e of { L _ (HsVar _ (L _ n)) | n == getName trueDataCon -> Just True | n == getName falseDataCon -> Just False; _ -> Nothing }
 
 -- | Code that runs in the browser: a function with -- @Rpc is asked over the network there
 browser :: Data a => Env -> a -> TcM a

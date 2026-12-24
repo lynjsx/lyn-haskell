@@ -182,7 +182,7 @@ plainMessages = nubBy (\a b -> msgFile a == msgFile b && msgLine a == msgLine b 
       c : r -> put c (close n r)
       [] -> ("", "")
     put c (a, b) = (c : a, b)
-    internal = ["block", "bound", "hole", "attr", "on", "onAt", "cap", "capIf", "stateAt", "contextAt", "liveAt", "liveFromAt", "callAs", "wire", "param", "arg", "fn", "comp", "withKey", "keyed", "readState"]
+    internal = ["block", "bound", "hole", "attr", "on", "onAt", "cap", "capIf", "capRows", "stateAt", "contextAt", "liveAt", "liveFromAt", "callAs", "wire", "param", "arg", "fn", "comp", "withKey", "keyed", "readState"]
     tidy m = m { msgText = clean (msgText m) }
     clean t
       | Just r <- after "LYN:" t = r

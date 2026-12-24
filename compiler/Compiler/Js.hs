@@ -549,6 +549,7 @@ collect ctx env around comp = go around comp
         ("L$capState", [d, _, _, r]) -> d : travels r
         ("L$cap", [d, _, _, r]) -> d : travels r
         ("L$capIf", [d, _, _, _, r]) -> d : travels r
+        ("L$capRows", [d, _, _, _, _, r]) -> d : travels r
         ("L$dyn", [f]) -> [f]
         _ -> [x]
       _ -> [x]
@@ -571,6 +572,7 @@ collect ctx env around comp = go around comp
       (Var v, as) -> case (keyOf ctx v, as) of
         ("L$capState", [d, n, _, r]) -> do { dj <- arg ctx env' d; peel env' (("H.state($s," ++ jsString (fromMaybe "?" (stringLit n)) ++ "," ++ dj ++ ")") : acc) r }
         ("L$cap", [d, n, _, r]) -> do { dj <- arg ctx env' d; peel env' (("H.prop($p," ++ show ("k" ++ show (num n :: Int)) ++ "," ++ dj ++ ")") : acc) r }
+        ("L$capRows", [d, _, _, n, _, r]) -> do { dj <- arg ctx env' d; peel env' (("H.prop($p," ++ show ("k" ++ show (num n :: Int)) ++ "," ++ dj ++ ")") : acc) r }
         ("L$capIf", [d, _, n, _, r]) -> do { dj <- arg ctx env' d; peel env' (("H.prop($p," ++ show ("k" ++ show (num n :: Int)) ++ "," ++ dj ++ ")") : acc) r }
         ("L$dyn", [f]) -> do { fj <- expr ctx env' f; pure (applyJs fj acc) }
         _ -> applyJs <$> expr ctx env' x <*> pure acc

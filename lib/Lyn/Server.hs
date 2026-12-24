@@ -7,7 +7,7 @@ module Lyn.Server
   , fail', invalid, require, component, now, callAs, wire, outer, Asks (..)
   , renderPage
     -- * What the compiler writes
-  , stateAt, contextAt, liveAt, liveFromAt, el, txt, hole, attr, sattr, keyed, on, embed, block, bound, onAt, dyn, cap, capIf, capState
+  , stateAt, contextAt, liveAt, liveFromAt, el, txt, hole, attr, sattr, keyed, on, embed, block, bound, onAt, dyn, cap, capIf, capRows, capState
   , ToHandler (..)
   ) where
 
@@ -15,6 +15,7 @@ import Control.Exception (throwIO)
 import Control.Monad
 import Control.Monad.IO.Class
 import Data.IORef
+import Data.List (nub)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Lazy.Builder (Builder)
@@ -103,12 +104,12 @@ add :: (Frame -> IORef [(Text, Json)]) -> Text -> Json -> Server ()
 add which k v = Server (\f -> modifyIORef' (which f) ((k, v) :))
 
 stateAt :: Wire a => String -> a -> Server (State a)
-stateAt n v = State (T.pack n) v <$ add frameState (T.pack n) (toWire v)
+stateAt n v = State (T.pack n) v <$ add frameState (T.pack n) (forPage (toWire v))
 
 contextAt :: Wire a => String -> Text -> a -> Server (State a)
 contextAt n0 key v = do
   let n = T.pack n0
-  j <- liftIO (ask "context" [JText key, toWire v])
+  j <- liftIO (ask "context" [JText key, forPage (toWire v)])
   add frameState n j
   pure (State n (either (const v) id (fromWire j)))
 
@@ -155,7 +156,22 @@ cap :: Wire a => Int -> a -> Dyn (a -> b) -> Dyn b
 cap = capIf True
 -- | The same, but it only goes to the page when what needs it can be shown at all
 capIf :: Wire a => Bool -> Int -> a -> Dyn (a -> b) -> Dyn b
-capIf may k a d = Dyn ([("k" <> T.pack (show k), toWire a) | may] ++ dynProps d) (dynValue d a)
+capIf may k a d = Dyn ([("k" <> T.pack (show k), forPage (toWire a)) | may] ++ dynProps d) (dynValue d a)
+-- | Rows of which only these fields are used: the others go to the page empty, wherever their type has something empty
+capRows :: forall a b. Wire a => Bool -> [String] -> Int -> a -> Dyn (a -> b) -> Dyn b
+capRows may fields k a d = Dyn ([("k" <> T.pack (show k), forPage (foldl without rows (nub (names rows)))) | may] ++ dynProps d) (dynValue d a)
+  where
+    rows = toWire a
+    names = \case { JList xs -> concat [ [ f | (f, _) <- fs, T.unpack f `notElem` fields ] | JObject fs <- xs ]; _ -> [] }
+    without j f = head ([ j' | e <- [empty, const JNull], let j' = change f e j, Right _ <- [fromWire j' :: Either Text a] ] ++ [j])
+    change f e = \case { JList xs -> JList [ case x of { JObject fs -> JObject [ (g, if g == f then e v else v) | (g, v) <- fs ]; _ -> x } | x <- xs ]; j -> j }
+    empty = \case { JText _ -> JText ""; JInt _ -> JInt 0; JNum _ -> JNum 0; JBool _ -> JBool False; JList _ -> JList []; JObject fs -> JObject [ (g, empty v) | (g, v) <- fs ]; JNull -> JNull }
+-- | The hash of a password never goes to a page
+forPage :: Json -> Json
+forPage = \case
+  JObject fs -> JObject [ (f, case v of { JText _ | f `elem` ["passwordHash", "password_hash"] -> JText ""; _ -> forPage v }) | (f, v) <- fs ]
+  JList xs -> JList (map forPage xs)
+  j -> j
 capState :: Wire a => String -> State a -> Dyn (State a -> b) -> Dyn b
 capState _ s d = Dyn (dynProps d) (dynValue d s)
 
