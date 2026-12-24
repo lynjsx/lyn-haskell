@@ -1,7 +1,8 @@
 // What the server draws and what the browser draws must be the same HTML. The browser only touches what changed, so
 // comparing after a click says nothing about the rest. Here the whole part goes away and comes back: after two clicks
 // every expression in it was worked out by the browser.
-import { app, serve, open, check, same, done } from './lib.mjs';
+import { JSDOM } from 'jsdom';
+import { app, ask, serve, open, check, same, done } from './lib.mjs';
 
 // The names are state: see STATE. What isn't Text, a number or a list of them is shown with tshow
 const show = l => l.map(e => `tshow (${e})`);
@@ -227,7 +228,10 @@ views = return
 const s = await serve(dir);
 const p = await open(s, '/');
 const rows = () => [...EXPRESSIONS, ...MARKUP].map((_, i) => p.bare(p.find(`#r${i}`)));
-const drawn = rows();
+// (the HTML as it came: the browser may have drawn a part again before one looks)
+const plain = new JSDOM((await ask(s, '/')).text.replace(/<!--[^]*?-->/g, '')).window.document;
+const drawn = [...EXPRESSIONS, ...MARKUP].map((_, i) => p.bare(plain.querySelector(`#r${i}`)));
+[...EXPRESSIONS, ...MARKUP].forEach((e, i) => same(rows()[i], drawn[i], `the page once it runs: ${e}`));
 same(p.errors, [], 'no errors in the browser');
 same(drawn.length, EXPRESSIONS.length + MARKUP.length, 'the server draws every row');
 await p.click('#toggle');
@@ -241,7 +245,7 @@ same(p.errors.map(block), [], 'no errors in the browser');
 p.close();
 
 const byServer = [];
-for (const n of [0, 1, 2]) { const q = await open(s, `/views?n=${n}`); byServer.push(Object.fromEntries(q.all('main > section').map(e => [e.id, q.bare(e)]))); q.close(); }
+for (const n of [0, 1, 2]) { const q = await open(s, `/views?n=${n}`); byServer.push(Object.fromEntries([...new JSDOM((await ask(s, `/views?n=${n}`)).text.replace(/<!--[^]*?-->/g, '')).window.document.querySelectorAll('main > section')].map(e => [e.id, q.bare(e)]))); q.close(); }
 const q = await open(s, '/views?n=0');
 for (const v of Object.keys(VIEWS)) {
   check(new Set(byServer.map(x => x[v])).size > 1, `${v} changes with the state`);

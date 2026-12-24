@@ -1,0 +1,5 @@
+layout :: Html -> Component
+layout children = do
+  Page.title "Sprint board"
+  Page.stylesheet "/board.css"
+  return <main>{children}</main>

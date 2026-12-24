@@ -1,0 +1,20 @@
+module App.Catalog where
+
+import Data.List (find)
+
+-- The products; a shop of its own would have them in its database.
+data Product = Product { sku, name :: Text, price :: Int, about :: Text } deriving (Show, Eq)
+
+allProducts :: [Product]
+allProducts =
+  [ Product "green-tea" "Green tea" 450 "Sencha from Shizuoka."
+  , Product "black-tea" "Black tea" 390 "Assam, strong and malty."
+  , Product "mug" "Mug" 1200 "Stoneware, 350 ml."
+  , Product "teapot" "Teapot" 3400 "Cast iron, 0.8 l."
+  ]
+
+findProduct :: Text -> Maybe Product
+findProduct sku = find ((== sku) . (.sku)) allProducts
+
+money :: Int -> Text
+money cents = "$" <> formatMoney cents

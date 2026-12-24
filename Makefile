@@ -30,6 +30,7 @@ TOOL_FLAGS := -j2 --make -O1 -threaded -rtsopts "-with-rtsopts=-A32m" -package g
 bin/lynh: $(TOOL_SRCS) $(O)/ghc-libdir
 	@mkdir -p bin $(O)/tool
 	$(GHC) $(TOOL_FLAGS) -v1 compiler/Main.hs -o $@
+	@touch $@
 
 # The browser's part: the runtime in rt/ and what of lib/ runs there too, by the same compiler as the apps
 runtime/dist/haskell.js: bin/lynh $(shell find rt -type f)

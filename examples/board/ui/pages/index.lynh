@@ -1,0 +1,74 @@
+import Data.List (sortOn)
+import Data.Ord (Down (..))
+
+data Task = Task { id :: Int, title :: Text, points :: Int, owner :: Text, done :: Bool, notes :: Text, steps :: [Text] } deriving (Show, Eq)
+
+data Order = Added | Points | Title deriving (Show, Eq, Enum, Bounded)
+
+people :: Map Text Text
+people = Map.fromList [("1", "Ari"), ("2", "Bea"), ("3", "Cai"), ("4", "Dev")]
+
+start :: [Task]
+start =
+  [ Task 1 "Sign-up form" 3 "1" False "Email and password; send the welcome mail." ["Markup", "Validation", "Welcome mail"]
+  , Task 2 "Invoice export" 8 "2" False "CSV first; PDF can wait." ["Query", "CSV writer", "Download button", "Tests"]
+  , Task 3 "Fix the date picker" 1 "3" True "It opened on the wrong month in January." []
+  , Task 4 "Dark mode" 5 "4" False "Follow the system setting." ["Colors", "Toggle"]
+  ]
+
+inOrder :: Order -> [Task] -> [Task]
+inOrder = \case
+  Added -> sortOn (.id)
+  Points -> sortOn (Down . (.points))
+  Title -> sortOn (.title)
+
+-- @Page "/"
+board :: Component
+board = do
+  tasks <- state start
+  order <- state Added
+  hideDone <- state False
+  open <- state 0
+  draft <- state ""
+  nextId <- state 5
+  let left = filter (not . (.done)) tasks
+      shown = if hideDone then left else tasks
+      add = unless (T.null (T.strip draft)) $ do
+        tasks %= (<> [Task nextId (T.strip draft) 2 "1" False "" ["Plan", "Build", "Review"]])
+        nextId += 1
+        draft =: ""
+      toggle i = tasks %= map (\t -> if t.id == i then t { done = not t.done } else t)
+      by o = do
+        order =: o
+        tasks %= inOrder o
+  return
+    <section class="board">
+      <header>
+        <h1>Sprint board</h1>
+        <span class="pill">{length left} open</span>
+        <span class="pill big">{length tasks - length left} done</span>
+      </header>
+
+      <div class="toolbar">
+        <span>Sort:</span>
+        {[ <button type="button" class={if order == o then "on" else ""} onClick={by o}>{tshow o}</button> | o <- [minBound ..] ]}
+        <label><input type="checkbox" checked={hideDone} onChange={hideDone =: not hideDone} /> Hide done</label>
+      </div>
+
+      <ul class="tasks">
+        {[ <li key={t.id} class={if t.done then "card done" else "card"}>
+             <div class="row">
+               <input type="checkbox" checked={t.done} aria-label={"Done: " <> t.title} onChange={toggle t.id} />
+               <button type="button" class="title" aria-expanded={open == t.id} onClick={open =: (if open == t.id then 0 else t.id)}>{t.title}</button>
+               <span class="pill">{t.points} pts</span>
+               <span class="avatar">{Map.lookup t.owner people}</span>
+             </div>
+             {if open == t.id then <div class="details"><p>{t.notes}</p><ol>{[ <li>{step}</li> | step <- t.steps ]}</ol></div> else mempty}
+           </li> | t <- shown ]}
+      </ul>
+
+      <form class="add" onSubmit={add}>
+        <input placeholder="New task" value={draft} onInput={\e -> draft =: targetValue e} />
+        <button type="submit">Add</button>
+      </form>
+    </section>

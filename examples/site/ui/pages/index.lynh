@@ -1,0 +1,11 @@
+index :: Component
+index = do
+  Page.title "Tea shop"
+  query <- state ""
+  return
+    <section>
+      <h1>Welcome</h1>
+      <p>Tea, and things to make it in.</p>
+      <input value={query} onInput={\e -> query =: targetValue e} placeholder="Search products" />
+      <button type="button" onClick={navigate ("/products?q=" <> urlEncode query)}>Search</button>
+    </section>

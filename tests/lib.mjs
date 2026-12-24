@@ -42,10 +42,6 @@ export function example(name) {
   return dir;
 }
 
-/** The source of a page or component: the lines before its markup, and the markup */
-export const view = (name, vars, markup, notes = '') =>
-  `${notes ? notes + '\n' : ''}${name}! : Val => Html\n${name}! = |props| {\n    _ = props\n    ${vars.trim()}\n\n    ${markup}\n}\n`;
-
 // A test that stops half-way leaves no server behind
 const running = new Set();
 process.on('exit', () => running.forEach(p => p.kill('SIGKILL')));

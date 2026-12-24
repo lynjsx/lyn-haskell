@@ -1,0 +1,22 @@
+import App.Catalog
+import Data.List (sortOn)
+
+products :: Component
+products = do
+  q <- T.strip <$> Http.query "q"
+  order <- Http.query "sort"
+  Page.title (if T.null q then "Products" else "Products matching " <> q)
+  let found = [ p | p <- allProducts, T.toLower q `T.isInfixOf` T.toLower p.name ]
+      items = if order == "price" then sortOn (.price) found else sortOn (.name) found
+  return
+    <section>
+      <h1>Products</h1>
+      <div class="tabs">
+        <a href="/products">By name</a>
+        <a href="/products?sort=price">By price</a>
+      </div>
+      <ul class="products">
+        {[ <li><a href={"/products/" <> p.sku}>{p.name}</a><span>{money p.price}</span></li> | p <- items ]}
+      </ul>
+      {if null items then <p>No products match "{q}".</p> else mempty}
+    </section>

@@ -294,21 +294,22 @@ expr ctx env0 e0 = case e0 of
   _ -> do { c <- stmt ctx env e0; pure ("(()=>{" ++ c ++ "})()") }
   where
     env = env0 { loop = Nothing }
+    isBool e = maybe True (== boolTyCon) (tyConAppTyCon_maybe (exprType e))
     unusedB b es = not (any (\x -> b `elemVarSet` exprFreeVars x) es)
     apply e = do
       let (f, as) = call e
       case f of
-        Var v -> variable v as
+        Var v -> variable e v as
         Lit l | null as -> pure (literalJs l)
         _ -> do { h <- expr ctx env f; args <- mapM (arg ctx env) as; pure (applyJs h args) }
-    variable v as
+    variable e v as
       | Just n <- Map.lookup (uq v) (names env) = if null as then pure n else applyJs n <$> mapM (arg ctx env) as
       | Just d <- isDataConWorkId_maybe v = con d False as
       | Just d <- isDataConWrapId_maybe v = con d True as
       | Just cls <- isClassOpId_maybe v, d : rest <- as = method cls v d rest
       | Just cls <- isClassOpId_maybe v = pure (if isNewTyCon (classTyCon cls) then "(d=>d)" else "(d=>H.e(d)." ++ mangle (occNameString (getOccName v)) ++ ")")
       | isJust (Map.lookup (uq v) ctx.cKeys) = global v as
-      | otherwise = special v (occNameString (getOccName v)) as
+      | otherwise = special e v (occNameString (getOccName v)) as
     global v as = do { k <- refer (keyOf ctx v); applyJs k <$> mapM (arg ctx env) as }
     method cls v d rest
       | o == "dataToTag#", [x] <- rest = (\c -> "H.tag(" ++ c ++ ")") . force <$> expr ctx env x
@@ -327,7 +328,7 @@ expr ctx env0 e0 = case e0 of
       "$fNumInteger" -> Just intJs
       "$fNumDouble" -> Just (\n -> doubleJs (fromInteger n))
       _ -> Nothing
-    special v o as = case (o, as) of
+    special e v o as = case (o, as) of
       ("$", f : x : r) -> apply (mkApps' f (x : r))
       ("unpackCString#", [s]) | Lit (LitString b) <- unwrap s -> pure ("H.s(" ++ jsString (decode8 b) ++ ")")
       ("unpackCStringUtf8#", [s]) | Lit (LitString b) <- unwrap s -> pure ("H.s(" ++ jsString (decode8 b) ++ ")")
@@ -336,7 +337,8 @@ expr ctx env0 e0 = case e0 of
       ("unpackAppendCString#", [s, x]) | Lit (LitString b) <- unwrap s -> do { k <- refer "B$$2b_$2b_"; y <- arg ctx env x; pure ("H.a2(" ++ k ++ ",H.s(" ++ jsString (decode8 b) ++ ")," ++ y ++ ")") }
       ("seq", a : b : r) | isBase v -> do { x <- expr ctx env a; y <- expr ctx env (mkApps' b r); pure ("(" ++ force x ++ "," ++ y ++ ")") }
       (_, _ : _) | o `elem` ["noinline", "lazy", "inline", "oneShot", "coerce", "unsafeCoerce#", "runRW#", "considerAccessible"], isBase v -> let a : r = as in expr ctx env (mkApps' a r)
-      ("tagToEnum#", [x]) -> (\c -> "(" ++ c ++ "===1)") <$> expr ctx env x
+      ("tagToEnum#", [x]) | isBool e -> (\c -> "(" ++ c ++ "===1)") <$> expr ctx env x
+                          | otherwise -> (\c -> "H.n(" ++ c ++ ")") <$> expr ctx env x
       ("dataToTagSmall#", [x]) -> (\c -> "H.tag(" ++ force c ++ ")") <$> expr ctx env x
       ("dataToTagLarge#", [x]) -> (\c -> "H.tag(" ++ force c ++ ")") <$> expr ctx env x
       (_, [a, b]) | Just op <- lookup o primops, isPrim v -> (\x y -> "(" ++ x ++ op ++ y ++ "?1:0)") <$> expr ctx env a <*> expr ctx env b
@@ -462,7 +464,7 @@ boolAlts as = case as of
 cond :: Ctx -> Env -> CoreExpr -> M String
 cond ctx env s = case s of
   Tick t x -> note t >> cond ctx env x
-  _ | (Var v, [x]) <- call s, occNameString (getOccName v) == "tagToEnum#", Case {} <- s -> expr ctx env x
+  _ | (Var v, [x]) <- call s, occNameString (getOccName v) == "tagToEnum#", Just t <- tyConAppTyCon_maybe (exprType s), t == boolTyCon, Case {} <- s -> expr ctx env x
     | otherwise -> force <$> inside (expr ctx env s)
 
 caseOf :: Ctx -> Env -> CoreExpr -> Id -> [CoreAlt] -> M String
