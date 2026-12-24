@@ -19,7 +19,7 @@ Changed against Lyn C v0.4.0 (comments and names of the port are left out):
 
 | File | What and why |
 |---|---|
-| `lyn_project.*` | reads `app.json` instead of compiling; an app isn't loaded as a library, it is the program |
+| `lyn_project.*` | reads `app.json` instead of compiling; an app isn't loaded as a library, it is the program, and finds itself also when a new one took its place (Linux) |
 | `lyn_serve.c` | looks at the file that `lynh dev` writes instead of the sources; a call that doesn't end after `LYN_MAX_SECONDS` ends the worker only |
 | `lyn_eval.*` | calls Haskell functions by name instead of symbols of a library |
 | `lyn_runtime.*`, `lyn_val.c`, `lyn_core.h`, `lyn_batteries.*`, `lyn_crypto.*`, `lyn_html.*`, `lyn_auth.*` | without the functions that only apps in C call |

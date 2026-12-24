@@ -525,7 +525,11 @@ static LynApp *load_app(const char *root_dir, bool start, LynVal **errors_out) {
         free(raw);
         ok = false;
     }
-    if (ok) ok = beside("app.json", json, sizeof(json)) && load_made(app, json, errors);
+    if (ok && !beside("app.json", json, sizeof(json))) {
+        add_error(errors, "LOAD", NULL, 0, "The server doesn't find its own program, and so not the app.json beside it. Start it again");
+        ok = false;
+    }
+    if (ok) ok = load_made(app, json, errors);
     /* -- @Init functions, one after the other; what one of them grants is what a role has */
     if (start && ok && app->perms) lyn_perms_begin_code(app->perms);
     for (size_t i = 0; start && ok && i < lyn_arr_len(app->inits); i++) {
@@ -545,6 +549,11 @@ static LynApp *load_app(const char *root_dir, bool start, LynVal **errors_out) {
     }
     if (start && ok && app->perms) lyn_perms_end_code(app->perms);
     if (!ok) {
+        if (lyn_arr_len(errors) == 0) { /* never a page without a reason */
+            char msg[PATH_MAX + 128];
+            snprintf(msg, sizeof(msg), "The app didn't start, and the list of mistakes %s%s", said ? said : "", said ? " is empty or can't be read. Start lynh dev again" : "is empty. Start it again");
+            add_error(errors, "LOAD", NULL, 0, msg);
+        }
         if (errors_out) *errors_out = errors; else lyn_free(errors);
         lyn_app_free(app);
         return NULL;
@@ -567,6 +576,10 @@ bool lyn_self_path(char *out, size_t cap) {
     ssize_t n = readlink("/proc/self/exe", raw, sizeof(raw) - 1);
     if (n <= 0) return false;
     raw[n] = '\0';
+    /* Linux says "/x/app (deleted)" once lynh dev has put the new program in the place of this one: that is where it is */
+    static const char GONE[] = " (deleted)";
+    size_t cut = sizeof(GONE) - 1;
+    if ((size_t)n > cut && strcmp(raw + n - cut, GONE) == 0 && access(raw, F_OK) != 0) raw[(size_t)n - cut] = '\0';
 #endif
     char real[PATH_MAX];
     if (!realpath(raw, real)) return false;
@@ -588,7 +601,8 @@ LynApp *lyn_app_broken(const char *root_dir, const LynVal *errors) {
         const LynVal *e = lyn_arr_get(errors, i);
         const char *file = lyn_obj_get_str(e, "file", "");
         if (*file) lynbuf_appendf(&text, "%s:%lld: ", file, (long long)lyn_obj_get_int(e, "line", 1));
-        lynbuf_appendf(&text, "%s\n", lyn_obj_get_str(e, "message", ""));
+        const char *msg = lyn_obj_get_str(e, "message", "");
+        lynbuf_appendf(&text, "%s\n", *msg ? msg : "a mistake that came without words");
     }
     app->error_text = lyn_mask_secrets(&app->env, text.data ? text.data : ""); /* (a source file can hold a password) */
     lynbuf_free(&text);

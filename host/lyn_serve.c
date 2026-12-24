@@ -119,7 +119,8 @@ static char **g_argv;
 void lyn_serve_args(char **argv) { g_argv = argv; }
 static void become_new(int fd) {
     char self[PATH_MAX], num[16];
-    if (!getenv("LYN_APP_STAMP") || !g_argv || !lyn_self_path(self, sizeof(self))) return;
+    if (!getenv("LYN_APP_STAMP") || !g_argv) return;
+    if (!lyn_self_path(self, sizeof(self))) { fprintf(stderr, "[lyn] the new program isn't found, so the old one goes on. Start lynh dev again\n"); return; }
     snprintf(num, sizeof(num), "%d", fd);
     setenv("LYN_LISTEN_FD", num, 1);
     fcntl(fd, F_SETFD, 0);
@@ -129,6 +130,7 @@ static void become_new(int fd) {
     sigprocmask(SIG_SETMASK, &none, NULL);
     fflush(NULL);
     execv(self, g_argv);
+    fprintf(stderr, "[lyn] %s can't be started, so the old program goes on: %s\n", self, strerror(errno));
     fcntl(fd, F_SETFD, FD_CLOEXEC); /* (it goes on with the old one) */
 }
 

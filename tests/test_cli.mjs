@@ -1,7 +1,7 @@
 // The command: a new project of each kind, dev with changes and mistakes, build without GHC, list, make:*
 import fs from 'node:fs';
 import path from 'node:path';
-import { LYNH, TMP, app, ask, check, done, open, rpc, run, same, serve, sleep } from './lib.mjs';
+import { LYNH, ROOT, TMP, app, ask, check, done, open, rpc, run, same, serve, sleep } from './lib.mjs';
 
 same((await run(['version'])).out.trim(), '0.1.0', 'version');
 check((await run(['help'])).out.includes('lynh new'), 'help');
@@ -80,6 +80,24 @@ check(/not in scope/.test((await ask(t, '/')).text), 'dev starts with a mistake 
 fs.writeFileSync(f, src(3));
 await (async () => { for (let i = 0; i < 1000; i++) { try { if (/<b[^>]*>.*3.*<\/b>/.test((await ask(t, '/')).text)) return check(true, 'and goes on'); } catch { /* starts */ } await sleep(20); } check(false, 'and goes on'); })();
 await t.stop();
+
+// The page of an app that doesn't start always has a reason, whatever is missing: the program itself, or the words
+const alone = at('alone'), bin = path.join(alone, 'app'), stamp = path.join(alone, 'stamp'), errors = path.join(alone, 'errors.json');
+fs.rmSync(alone, { recursive: true, force: true });
+fs.mkdirSync(alone);
+fs.copyFileSync(path.join(ROOT, 'build/lyn-host'), bin);
+const host = await serve(dir, { bin, project: true, cwd: alone, env: { LYN_APP_STAMP: stamp, LYN_APP_ERRORS: errors, APP_KEY: 'k'.repeat(40) } });
+const reason = async () => /<pre[^>]*>([^]*?)<\/pre>/.exec((await ask(host, '/').catch(() => ({ text: '' }))).text)?.[1].replaceAll('&#39;', "'").trim();
+const says = async (re, what) => { let r; for (let i = 0; i < 300 && !re.test(r = await reason()); i++) await sleep(20); check(re.test(r), what, `the page says: ${r}\n${host.log}`); };
+await says(/app\.json.*can't be read/, 'no app.json');
+fs.writeFileSync(errors, '[]'); fs.writeFileSync(stamp, '1');
+await says(/didn't start.*errors\.json is empty/, 'mistakes without a list of them');
+fs.writeFileSync(errors, '[{"code":"X","message":""}]'); fs.writeFileSync(stamp, '22');
+await says(/a mistake that came without words/, 'a mistake without words');
+fs.rmSync(errors); fs.rmSync(bin); fs.writeFileSync(stamp, '333');
+await says(/doesn't find its own program/, 'the program is gone');
+check(/the new program isn't found/.test(host.log), 'and the terminal says so', host.log);
+await host.stop();
 
 // build: runs without GHC and without the sources
 r = await run(['build', at('default'), '--out', at('out')]);

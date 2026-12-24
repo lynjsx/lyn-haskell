@@ -68,7 +68,7 @@ export function run(args, options = {}) {
 
 export async function serve(dir, options = {}) {
   const port = await freePort();
-  const args = options.bin ? ['--port', String(port), ...(options.args || [])] : [options.command || 'serve', dir, '--port', String(port), ...(options.args || [])];
+  const args = options.bin && !options.project ? ['--port', String(port), ...(options.args || [])] : [options.command || 'serve', dir, '--port', String(port), ...(options.args || [])];
   const command = [options.bin || options.lynh || LYNH, ...args]; // files: how many may be open, as a shell says it
   const p = options.files ? spawn('/bin/sh', ['-c', `ulimit -S -n ${options.files}; exec "$@"`, 'sh', ...command], { cwd: options.cwd || ROOT, env: clean(options.env) })
     : spawn(command[0], command.slice(1), { cwd: options.cwd || ROOT, env: clean(options.env) });
