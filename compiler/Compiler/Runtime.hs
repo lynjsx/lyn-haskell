@@ -28,7 +28,7 @@ makeRuntime home0 ghcLib n = withCurrentDirectory home0 $ do
       out = home </> "build/rt"
       libMods = ["Lyn.Html", "Lyn.Server", "Lyn.Wire", "Lyn.Json", "Lyn"]
       rtMods = ["LynRt.Types", "LynRt.Base", "LynRt.Text", "LynRt.Map", "LynRt.Set"]
-      job = Job { libdir = ghcLib, packageDb = home </> "build/db", outDir = out, srcDir = home </> "rt", jsDir = out </> "js", optimise = False, link = False, output = "", linkArgs = []
+      job = Job { libdir = ghcLib, packageDb = home </> "build/db", outDir = out, srcDir = home </> "rt", jsDir = out </> "js", optimise = False, link = False, output = "", typesTo = Nothing, linkArgs = []
                 , targets = rtMods ++ libMods, jobInfo = Nothing, threads = n
                 , extra = ["-i" ++ (home </> "lib"), "-this-unit-id", "lyn", "-fno-code-is-not-wanted" ] ++ ["-X" ++ x | x <- ["GHC2021", "OverloadedStrings", "LambdaCase", "OverloadedRecordDot", "DerivingStrategies", "DefaultSignatures", "DeriveAnyClass"]] }
   createDirectoryIfMissing True out

@@ -59,7 +59,7 @@ jobOf :: Home -> Mode -> Config -> Int -> Job
 jobOf h mode c n = Job
   { libdir = h.ghcLib, packageDb = h.dir </> "build/db", outDir = o </> "o", srcDir = o </> "src", jsDir = o </> "js", optimise = mode == Release, link = True
   , output = o </> "app.new"
-  , linkArgs = [o </> "main.o", h.dir </> "build/liblynhost.a", "-lsqlite3"], targets = [], jobInfo = Nothing, extra = ["-package", "lyn"], threads = n }
+  , linkArgs = [o </> "main.o", h.dir </> "build/liblynhost.a", "-lsqlite3"], targets = [], jobInfo = Nothing, extra = ["-package", "lyn"], threads = n, typesTo = Nothing }
   where o = outOf mode c
 
 hashOf :: String -> String
@@ -96,7 +96,7 @@ build h mode app job run
         Just e -> pure (Built [Err "" 1 1 "CC" e] Nothing JNull)
         Nothing -> do
           (ok, ms) <- run job { targets = [job.srcDir </> "Main.hs"] ++ map fst sources, jobInfo = Just info }
-          let errs = [ Err (relTo job.srcDir m.msgFile) m.msgLine m.msgCol "HASKELL" m.msgText | m <- plainMessages (filter (.msgError) ms) ]
+          let errs = [ Err (relTo job.srcDir m.msgFile) m.msgLine m.msgCol "HASKELL" (elsewhere app (relTo job.srcDir m.msgFile) m.msgText) | m <- plainMessages (filter (.msgError) ms) ]
           if not ok || not (null errs) then pure (Built (map coded errs) Nothing JNull) else do
             parts <- forM app.modules (\m -> (,) m <$> readParts job.jsDir m.name)
             names <- runtimeNames h.dir
@@ -110,6 +110,18 @@ build h mode app job run
               T.writeFile (out </> "app.json.new") (T.decodeUtf8 (encode man))
               pure (Built [] (Just job.output) man)
   where relTo d f = fromMaybe f (stripPrefix (d ++ "/") f)
+
+-- | A name of another file that isn't imported: which import is missing
+elsewhere :: App -> FilePath -> String -> String
+elsewhere app here t
+  | "ot in scope" `isInfixOf` takeWhile (/= '\n') t, m : _ <- [ m | m <- app.modules, m.rel /= here, name `elem` map (.name) m.funs ++ concat [ [x.name, x.constructor] | x <- m.datas ], not (null name) ] =
+      name ++ " is in " ++ m.rel ++ ". Import it: import " ++ m.name
+  | otherwise = t
+  where
+    name = case break (== '‘') l of
+      (_, _ : r) -> takeWhile (/= '’') r
+      _ -> takeWhile (\c -> isAlphaNum c || c `elem` ("_'" :: String)) (dropWhile isSpace (drop 1 (dropWhile (/= ':') l)))
+    l = takeWhile (/= '\n') t
 
 listAll :: FilePath -> IO [FilePath]
 listAll d = do

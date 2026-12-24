@@ -1,7 +1,7 @@
 -- | An app: its files, what stands in them, and the Haskell that is made of each.
 module Compiler.Project
   ( Config (..), Module (..), Fun (..), Ann (..), Data (..), Source (..), App (..), Err (..), Wire (..)
-  , readConfig, configOf, readApp, readNames, analyse, isComponent, annArgs, hasAnn, ann, exts, nearest, qualified, moduleNameOf, preludeImports, guarded, isRpc
+  , readConfig, configOf, readApp, readNames, analyse, isComponent, annArgs, annSpecs, hasAnn, ann, exts, nearest, qualified, moduleNameOf, preludeImports, guarded, isRpc
   ) where
 
 import Compiler.Front hiding (body)

@@ -1,15 +1,17 @@
 {-# LANGUAGE FieldSelectors, OverloadedStrings #-}
 -- | GHC inside of lynh: compiles the generated modules with Lyn's own steps in between, and says what went wrong in the
 -- words and at the places of the .lynh files.
-module Compiler.Ghc (Job (..), Message (..), withGhc, compile, plainMessages) where
+module Compiler.Ghc (Job (..), Message (..), Types, withGhc, compile, plainMessages) where
 
 import Compiler.Js
 import Compiler.Rename
 import Control.Exception (SomeException, displayException)
 import Control.Monad
 import Data.Char
+import Data.Data (Data, cast, gmapQ)
 import Data.IORef
 import Data.List
+import Data.Map.Strict qualified as Map
 import Data.Maybe
 import GHC
 import GHC.Core.Opt.Pipeline.Types
@@ -20,6 +22,12 @@ import GHC.Driver.Plugins
 import GHC.Driver.Ppr (showSDocForUser)
 import GHC.Driver.Session
 import GHC.Plugins (CoreM, ModGuts (..), CoreBind, Bind (..), Expr (..), Alt (..), CoreExpr, liftIO, moduleUnit, stringToUnit, unitString, showSDocOneLine, defaultSDocContext, renderWithContext, SDoc, sdocLineLength, moduleNameString, moduleName)
+import GHC.Core.Type (tidyTopType)
+import GHC.Tc.Types (TcGblEnv (..))
+import GHC.Types.Name.Occurrence (occNameString)
+import GHC.Types.Name (nameOccName)
+import GHC.Types.Var (Id, varName, varType)
+import GHC.Utils.Outputable (SDocContext (..), Depth (..), mkUserStyle, neverQualify, ppr)
 import GHC.Types.Error (MessageClass (..), Severity (..), mkUnknownDiagnostic)
 import GHC.Types.SourceError
 import GHC.Types.Tickish
@@ -29,7 +37,10 @@ import System.Directory
 import System.FilePath
 
 data Job = Job
-  { libdir, packageDb, outDir, srcDir, jsDir :: FilePath, optimise, link :: Bool, output :: FilePath, linkArgs :: [String], targets :: [FilePath], jobInfo :: Maybe Info, extra :: [String], threads :: Int }
+  { libdir, packageDb, outDir, srcDir, jsDir :: FilePath, optimise, link :: Bool, output :: FilePath, linkArgs :: [String], targets :: [FilePath], jobInfo :: Maybe Info, extra :: [String], threads :: Int, typesTo :: Maybe (IORef Types) }
+
+-- | For the editor: the names of each file with their places and types
+type Types = Map.Map FilePath [((Int, Int), String, String)]
 
 data Message = Message { msgError :: Bool, msgFile :: FilePath, msgLine, msgCol, msgEndLine, msgEndCol :: Int, msgText :: String } deriving (Show, Eq)
 
@@ -98,7 +109,24 @@ plugin ref = defaultPlugin
       job <- liftIO (readIORef ref)
       g' <- maybe pure (\i -> rename i (stringToUnit "lyn")) (jobInfo job) g
       pure (env, g')
+  , typeCheckResultAction = \_ _ env -> do
+      job <- liftIO (readIORef ref)
+      forM_ (typesTo job) $ \r -> liftIO $ do
+        let l = namesOf (tcg_binds env)
+            byFile = Map.map sort (Map.fromListWith (++) [ (f, [x]) | (f, x) <- l ])
+        modifyIORef' r (Map.union byFile)
+      pure env
   , installCoreToDos = \_ todo -> pure (CoreDoPluginPass "Lyn" (toJs ref) : todo) }
+
+-- | Every name in the checked code, where it stands and its type
+namesOf :: Data a => a -> [(FilePath, ((Int, Int), String, String))]
+namesOf x = [ y | Just n <- [cast x], y <- one n ] ++ concat (gmapQ namesOf x)
+  where
+    one :: LIdP GhcTc -> [(FilePath, ((Int, Int), String, String))]
+    one n = case getLocA n of
+      RealSrcSpan r _ | t <- occNameString (nameOccName (varName (unLoc n))) -> [ (filter (/= '"') (show (srcSpanFile r)), ((srcSpanStartLine r, srcSpanStartCol r), t, typed (unLoc n))) | '$' `notElem` t ]
+      _ -> []
+    typed v = unwords (words (renderWithContext defaultSDocContext { sdocStyle = mkUserStyle neverQualify AllTheWay } (ppr (tidyTopType (varType (v :: Id))))))
 
 toJs :: IORef Job -> ModGuts -> CoreM ModGuts
 toJs ref g = do

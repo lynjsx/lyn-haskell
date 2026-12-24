@@ -5,6 +5,7 @@ module Main (main) where
 import Compiler.Build
 import Compiler.Ghc
 import Compiler.Graph
+import Compiler.Lsp
 import Compiler.Make
 import Compiler.Project
 import Compiler.Rename (noInfo)
@@ -38,6 +39,7 @@ main = do
         | c `elem` ["version", "--version", "-v"] -> putStrLn toolVersion
     ["runtime"] -> do { h <- findHome; es <- makeRuntime h.dir h.ghcLib 2; mapM_ (hPutStrLn stderr) es; unless (null es) exitFailure }
     "dev" : r -> dev r
+    ["lsp"] -> lsp
     "serve" : r -> do
       (d, _) <- orStop (serveArgs r)
       p <- made Dev d
@@ -68,6 +70,7 @@ help = putStr $ unlines
   , "  lynh make:page|component|api|job|migration NAME"
   , "  lynh queue:work [DIR] [--once], queue:stats, schedule:list, schedule:run NAME [DIR]"
   , "  lynh ui:list, ui:add NAME [DIR]          components to copy into your project"
+  , "  lynh lsp                                 the language server, started by your editor"
   , "  lynh clear [DIR]                         delete the cache folder"
   , "  lynh version" ]
 
