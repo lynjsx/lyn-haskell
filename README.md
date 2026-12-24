@@ -88,7 +88,7 @@ The [guides](docs/README.md) have more, and `examples/` three apps: a site, a sm
 ## What is missing
 
 - Source maps, and the attribute `permission="..."` of the other ports.
-- The examples roster, coop and forum of the other ports. The larger tests that Lyn C has for its server.
+- The examples roster, coop and forum of the other ports.
 - Demos of others' components in Studio.
 - The runtime for the browser is large: 400 KB, 60 KB compressed.
 - A loop inside a compiled library function that never allocates, such as `length (cycle [1])`, can't be interrupted. The

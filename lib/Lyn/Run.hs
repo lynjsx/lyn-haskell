@@ -32,9 +32,22 @@ data App = App { comps, functions :: [(Text, Entry)] }
 -- | A value that a server function gets: by its place, or by its name
 arg :: Wire a => Int -> Text -> Args -> a
 arg i name a = case fromWire v of
-  Right x -> x
+  Right x | Just e <- loose v (toWire x) -> throw (LynError 422 (name <> ": " <> e) [])
+          | otherwise -> x
   Left e -> throw (LynError 422 (name <> ": " <> e) [])
   where v = case a of { JList xs | x : _ <- drop i xs -> x; JObject _ | Just x <- field name a -> x; _ -> JNull }
+
+-- | The database and forms may say a number as a text, a visitor's call may not
+loose :: Json -> Json -> Maybe Text
+loose given ours = case (given, ours) of
+  (JText _, JInt _) -> Just "a number is needed, not a text"
+  (JText _, JNum _) -> Just "a number is needed, not a text"
+  (JText _, JBool _) -> Just "true or false is needed, not a text"
+  (JInt _, JBool _) -> Just "true or false is needed, not a number"
+  (JList a, JList b) -> firstOf (zipWith loose a b)
+  (JObject a, JObject b) -> firstOf [ loose x y | (k, x) <- a, Just y <- [lookup k b] ]
+  _ -> Nothing
+  where firstOf l = case [ e | Just e <- l ] of { e : _ -> Just e; [] -> Nothing }
 
 -- | A part of a page's address; what can't be read is a page that isn't there
 param :: Wire a => Text -> Args -> a
