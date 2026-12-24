@@ -1,6 +1,6 @@
 /* lynh serve: a parent that keeps the socket, and a worker that has the app in it.
  *
- * The compiled app runs as machine code in the worker's own process. A crash in Roc ends one request; if the
+ * The compiled app runs as machine code in the worker's own process. An error in Haskell ends one request; if the
  * process itself goes wrong, only the worker ends: the parent still has the socket, starts another worker, and visitors who arrive in between wait a
  * moment. In development a changed source file ends the worker the same way, and the next one has the new code.
  *

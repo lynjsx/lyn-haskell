@@ -1,6 +1,6 @@
 /* Lyn Studio (/_lyn/studio, development only): the page every Lyn port serves (runtime/ui/studio.html, the same file
  * as lyn-php's) and its API, as lyn-php's docs/studio-api.md says. What differs in this port (names, texts and code
- * samples in Roc) comes from lyn_devtools.c; the UI & Generator tab is in lyn_studio_ui.c. */
+ * samples in Haskell) comes from lyn_devtools.c; the UI & Generator tab is in lyn_studio_ui.c. */
 #define _POSIX_C_SOURCE 200809L
 #include "lyn_http.h"
 #include "lyn_activity.h"

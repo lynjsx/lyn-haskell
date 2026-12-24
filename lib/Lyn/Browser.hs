@@ -1,7 +1,7 @@
 -- | What a handler can do in the browser, besides changing state and calling server functions. Each of these is written
 -- in JavaScript in runtime/dist/haskell.js under the same name.
 module Lyn.Browser
-  ( targetValue, targetChecked, targetFiles, eventKey, preventDefault, stopPropagation, setDragData, dragData
+  ( targetValue, targetChecked, targetScroll, targetFiles, eventKey, preventDefault, stopPropagation, setDragData, dragData
   , navigate, reload, alert, confirm, prompt, delay, logText, focusOn, copyText, storageGet, storageSet, currentPath, nowMillis
   , attempt, resetForm, formValue, upload
   ) where
@@ -17,6 +17,9 @@ targetValue :: Event -> Text
 targetValue _ = onlyThere
 targetChecked :: Event -> Bool
 targetChecked _ = onlyThere
+-- | How far down a part with a scroll bar is, in pixels
+targetScroll :: Event -> Int
+targetScroll _ = onlyThere
 -- | The names of the files that were chosen
 targetFiles :: Event -> [Text]
 targetFiles _ = onlyThere

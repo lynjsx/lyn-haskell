@@ -242,6 +242,9 @@ annotations src cs = foldr step ([], []) [c | c <- cs, c.kind == KComment, "--" 
             | n == "RateLimit", not (all (\case { JInt i -> i > 0; _ -> False }) vs) -> (as, err c ("@RateLimit takes two whole numbers above 0. Example: " ++ ex) : es)
             | n `elem` ["Page", "Route"], Just (JText p) <- listToMaybe (reverse vs), T.take 1 p /= T.pack "/" -> (as, err c ("An address begins with /. Example: " ++ ex) : es)
             | n `elem` ["Auth", "Permission", "Job", "Page", "Rpc", "Schedule"], not (all isText vs) -> (as, err c ("@" ++ n ++ " takes a text in quotes. Example: " ++ ex) : es)
+            | Just (JText t) <- lookup "fields" ks -> case decode t of
+                Right o@(JObject l) | all (\case { (_, JObject _) -> True; _ -> False }) l -> (Ann n vs (("fields", o) : filter ((/= "fields") . fst) ks) c.pos : as, es)
+                _ -> (as, err c "fields= takes JSON with an object for each field. Example: fields='{\"q\": {\"label\": \"Search\"}}'" : es)
             | otherwise -> (Ann n vs ks c.pos : as, es)
         Nothing -> (as, err c ("There is no @" ++ n ++ maybe "" (\x -> ". Did you mean @" ++ x ++ "?") (nearest n (map first annSpecs))) : es)
       _ -> (as, es)
@@ -260,6 +263,7 @@ values = go [] []
       '-' : '-' : _ -> Right (reverse vs, reverse ks)
       c : _ | isDigit c -> let (d, r) = span isDigit s' in go (JInt (read d) : vs) ks r
             | isAlpha c -> let (n, r) = span (\x -> isAlphaNum x || x == '_') s' in case r of
+                '=' : '\'' : r' | (t, _ : r2) <- break (== '\'') r' -> go vs ((n, JText (T.pack t)) : ks) r2 -- fields='{"q": 1}'
                 '=' : '"' : r' -> do { (t, r2) <- text "" r'; go vs ((n, JText (T.pack t)) : ks) r2 }
                 '=' : r' | (d@(_ : _), r2) <- span isDigit r' -> go vs ((n, JInt (read d)) : ks) r2
                          | (w, r2) <- span isAlpha r', w `elem` ["True", "true", "False", "false"] -> go vs ((n, JBool (w `elem` ["True", "true"])) : ks) r2

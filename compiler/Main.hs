@@ -131,7 +131,13 @@ checkJson d = do
   r <- once Dev False d
   let es = either id (const []) r
       txt = JText . T.pack
-  T.putStrLn (T.decodeUtf8 (encode (JObject [ ("files", JInt (toInteger (length files))), ("problems", JList (map (errJson (either (const (error "no config")) id c)) es)), ("checked", JList (map txt files)) ])))
+      num = JInt . toInteger
+      count f = length (filter ((== f) . (.file)) es)
+      names = sortOn (\f -> (negate (count f), f)) (nub (files ++ [ e.file | e <- es, not (null e.file) ]))
+  printJson (JObject
+    [ ("files", num (length files))
+    , ("problems", JList [ JObject [("file", txt e.file), ("line", num e.line), ("column", num e.col), ("message", txt e.message)] | e <- es ])
+    , ("checked", JList [ JObject [("file", txt f), ("errors", num (count f)), ("warnings", num 0)] | f <- names ]) ])
   unless (null es) exitFailure
 
 printJson :: Json -> IO ()

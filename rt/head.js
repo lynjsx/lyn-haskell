@@ -316,6 +316,7 @@
   function did(f) { return act(function () { f(); return UNIT; }); }
   function gives(f) { return act(f); }
   H.L$targetValue = function (ev) { ev = e(ev); var x = ev.target; return x && x.value !== undefined ? String(x.value) : ""; };
+  H.L$targetScroll = function (ev) { return Math.floor(Number(e(ev).target.scrollTop) || 0); };
   H.L$targetChecked = function (ev) { return !!e(ev).target.checked; };
   H.L$targetFiles = function (ev) { return list(Array.from(e(ev).target.files || []).map(function (f) { return f.name; })); };
   H.L$eventKey = function (ev) { return e(ev).key || ""; };

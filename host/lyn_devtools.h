@@ -2,7 +2,7 @@
 #define LYN_DEVTOOLS_H
 
 /* What Lyn Studio and the Admin Console share: the pages every Lyn port serves (runtime/ui/, copied from lyn-php,
- * never edited here), what differs in this port (name, version, texts and samples in Roc), and the checks of
+ * never edited here), what differs in this port (name, version, texts and samples in Haskell), and the checks of
  * Host and Origin. docs/studio-api.md in lyn-php is the contract. */
 
 #include "lyn_http.h"
@@ -22,7 +22,7 @@ LynVal *lyn_port_admin_text(void);
 /* {sections:[{id, label, icon, keywords, html}]}: the Admin Console's Docs tab */
 LynVal *lyn_port_admin_docs(void);
 
-#define LYN_COMPONENTS_REPO "lynjsx/roc-components"
+#define LYN_COMPONENTS_REPO "lynjsx/haskell-components"
 
 /* A shared page (runtime/ui/<file>) with its placeholders filled in one pass: keys[i] becomes vals[i] */
 char *lyn_ui_page(const char *file, const char *const *keys, const char *const *vals, size_t n, size_t *len_out);

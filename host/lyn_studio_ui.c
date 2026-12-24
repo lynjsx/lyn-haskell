@@ -376,13 +376,12 @@ static bool ident(const char *s) {
     return true;
 }
 
-/* A field becomes a variable in Roc: a small letter first, no word of the language, no name the page has itself */
+/* A field becomes a variable and a record's field in Haskell: a small letter first, no word of the language, no name the page has itself */
 static bool field_name(const char *s) {
-    static const char *const TAKEN[] = {"and", "app", "as", "break", "crash", "dbg", "else", "expect", "exposes", "exposing", "for", "generates", "has", "hosted", "if",
-        "implements", "import", "imports", "in", "interface", "is", "match", "module", "or", "package", "packages", "platform", "provides", "requires", "return", "targets",
-        "var", "when", "where", "while", "with", "then", "props", "args", "list", "top", "row", "e", "r", "trim", "str", "int", "num", "push", "len", "at", "get", "set",
-        "contains", "is_null", "truthy", "items", "to_json", "remove_at", "without", "navigate", "reload", "confirm", "alert", "prompt", "after", "window", "document",
-        "console", "location", "history", "navigator", "fetch", "whole", "number", NULL};
+    static const char *const TAKEN[] = {"case", "class", "data", "default", "deriving", "do", "else", "family", "forall", "foreign", "if", "import", "in", "infix", "infixl",
+        "infixr", "instance", "let", "mdo", "module", "newtype", "of", "pattern", "proc", "rec", "then", "type", "where", "abs", "added", "div", "drop", "e", "first", "gone",
+        "key", "list", "max", "mempty", "min", "not", "null", "number", "otherwise", "pure", "r", "return", "sequence", "start", "state", "take", "top", "unless", "values",
+        "when", "whole", NULL};
     if (!islower((unsigned char)*s) || strstr(s, "__")) return false;
     for (const char *p = s; *p; p++) if (isupper((unsigned char)*p)) return false;
     for (int i = 0; TAKEN[i]; i++) if (strcmp(TAKEN[i], s) == 0) return false;
@@ -478,13 +477,13 @@ static void slug_of(const char *table, char *out, size_t cap) {
     snprintf(out, cap, *rest ? "table_%s" : "table%s", rest);
 }
 
-/* A name as the SQL in a text of Roc has it: order-items -> \"order-items\" */
-static char *sql_in_roc(const char *name) {
+/* A name as the SQL in a text of Haskell has it: order-items -> \"order-items\" */
+static char *sql_in_text(const char *name) {
     char *sql = lyn_db_name(name);
     LynBuf b;
     lynbuf_init(&b);
     lynbuf_puts(&b, "");
-    for (const char *p = sql; *p; p++) { if (*p == '"' || *p == '\\' || *p == '$') lynbuf_putc(&b, '\\'); lynbuf_putc(&b, *p); }
+    for (const char *p = sql; *p; p++) { if (*p == '"' || *p == '\\') lynbuf_putc(&b, '\\'); lynbuf_putc(&b, *p); }
     free(sql);
     return lynbuf_steal(&b);
 }
@@ -498,135 +497,116 @@ typedef struct {
 
 #define P(...) lynbuf_appendf(&b, __VA_ARGS__)
 
-static void crud_cells(LynBuf *out, const CrudKey *key, const CrudField *f, int nf) {
-    lynbuf_appendf(out, "<td>{r.get(\"%s\")}</td>", key->as);
-    for (int i = 0; i < nf; i++) lynbuf_appendf(out, strcmp(f[i].type, "bool") == 0 ? "<td>{if r.get(\"%s\").truthy() { \"yes\" } else { \"no\" }}</td>" : "<td>{r.get(\"%s\")}</td>", f[i].name);
-}
-
 /* left_out: comment lines for the columns that every row must have and this page doesn't ("" for none)
  * var: what the page calls a field (the field's own name, or f_<name> when that means something else there) */
-static char *crud_source(const char *comp, const char *fn, const char *name, const char *slug, const CrudKey *key, const CrudField *f, int nf, bool virt, bool auth, const char *left_out) {
+static char *crud_source(const char *comp, const char *file, const char *name, const char *slug, const CrudKey *key, const CrudField *f, int nf, bool virt, bool auth, const char *left_out) {
     const char *guard = auth ? "-- @Auth" : "-- @Public";
-    char title[96], var[32][72], *table = sql_in_roc(name), *idcol = sql_in_roc(key->column), order[600];
+    char title[96], fn[96], label[32][96], var[32][72], *table = sql_in_text(name), *idcol = sql_in_text(key->column), order[600];
+    (void)file;
     label_of(slug, title, sizeof(title));
+    snprintf(fn, sizeof(fn), "%s", comp);
+    fn[0] = (char)tolower((unsigned char)fn[0]);
     snprintf(order, sizeof(order), key->text ? "%s.%s" : "%s.%s DESC", table, idcol); /* (id alone would be the text the page gets) */
     bool whole = false, number = false;
     for (int i = 0; i < nf; i++) {
-        snprintf(var[i], sizeof(var[i]), "%s%s", field_name(f[i].name) ? "" : "f_", f[i].name);
+        label_of(f[i].name, label[i], sizeof(label[i]));
+        snprintf(var[i], sizeof(var[i]), "%s%s", field_name(f[i].name) && strcmp(f[i].name, fn) != 0 ? "" : "f_", f[i].name);
         for (char *p = var[i]; *p; p++) *p = (char)tolower((unsigned char)*p);
         whole = whole || strcmp(f[i].type, "int") == 0;
         number = number || strcmp(f[i].type, "float") == 0;
     }
-    LynBuf b, cells, cols, head;
-    lynbuf_init(&b); lynbuf_init(&cells); lynbuf_init(&cols); lynbuf_init(&head);
-    crud_cells(&cells, key, f, nf);
-    lynbuf_appendf(&cols, "CAST(%s AS TEXT) AS %s", idcol, key->as);
+    LynBuf b;
+    lynbuf_init(&b);
+#define IS_BOOL(i) (strcmp(f[i].type, "bool") == 0)
+    P("-- The rows of the table %s, a form that adds one and Delete on each row.\n"
+      "-- Made by Lyn Studio's CRUD generator: it is the app's own file now, change it as you like.\n%s\n", slug, left_out);
+    P("-- Each value is text, as the database shows it: a column of SQLite may hold anything\n"
+      "data %sRow = %sRow { rowKey :: Text", comp, comp);
+    for (int i = 0; i < nf; i++) P(", %s :: %s", var[i], IS_BOOL(i) ? "Bool" : "Text");
+    P(" } deriving (Show, Eq)\n\ndata %sList = %sList { rows :: [%sRow], total, page, lastPage :: Int } deriving (Show, Eq)\n\n", comp, comp, comp);
+    P("%sList :: Int -> Server %sList\n%sList asked = do\n  total <- Db.value \"SELECT COUNT(*) FROM %s\" []\n", fn, comp, fn, table);
+    if (virt) P("  let page = 1\n      lastPage = 1\n");
+    else P("  let lastPage = max 1 ((total + 24) `div` 25)\n      page = max 1 (min lastPage asked)\n");
+    P("  rows <- Db.query \"SELECT CAST(%s AS TEXT) AS rowKey", idcol);
     for (int i = 0; i < nf; i++) {
-        char *c = sql_in_roc(f[i].name);
-        lynbuf_appendf(&cols, strcmp(f[i].type, "int") == 0 ? ", CAST(%s AS TEXT) AS %s" : ", %s", c, c);
+        char *c = sql_in_text(f[i].name);
+        P(IS_BOOL(i) ? ", COALESCE(%s, 0) <> 0 AS %s" : ", COALESCE(CAST(%s AS TEXT), '') AS %s", c, var[i]);
         free(c);
     }
-    lynbuf_puts(&head, strcmp(key->as, "id") == 0 ? "<th>Id</th>" : "<th>Row</th>");
-    for (int i = 0; i < nf; i++) { char label[96]; label_of(f[i].name, label, sizeof(label)); lynbuf_appendf(&head, "<th>%s</th>", label); }
+    if (virt) P(" FROM %s ORDER BY %s LIMIT ?\" [Db.p (max 5000 asked)]\n", table, order);
+    else P(" FROM %s ORDER BY %s LIMIT 25 OFFSET ?\" [Db.p ((page - 1) * 25)]\n", table, order);
+    P("  pure %sList { rows, total, page, lastPage }\n\n", comp);
+    if (whole) P("-- What was typed for a whole number\nwhole :: Text -> Text -> Bool -> Server Db.Param\nwhole typed label mayBeEmpty\n"
+                 "  | T.null (T.strip typed) = pure (if mayBeEmpty then Db.p (Nothing :: Maybe Int) else Db.p (0 :: Int))\n"
+                 "  | Just n <- readText (T.strip typed), n >= toInteger (minBound :: Int), n <= toInteger (maxBound :: Int) = pure (Db.p (fromInteger n :: Int))\n"
+                 "  | otherwise = fail' 422 (label <> \" has to be a whole number\")\n\n");
+    if (number) P("-- What was typed for a number\nnumber :: Text -> Text -> Bool -> Server Db.Param\nnumber typed label mayBeEmpty\n"
+                  "  | T.null (T.strip typed) = pure (if mayBeEmpty then Db.p (Nothing :: Maybe Double) else Db.p (0 :: Double))\n"
+                  "  | Just n <- readText (T.strip typed), abs n < (1.0e300 :: Double) = pure (Db.p n)\n"
+                  "  | otherwise = fail' 422 (label <> \" has to be a number\")\n\n");
 
-    P("# The rows of the table %s, a form that adds one and Delete on each row.\n"
-      "# Made by Lyn Studio's CRUD generator: it is the app's own file now, change it as you like.\n%s\n", slug, left_out);
-    P("# Whole numbers go to the browser as text: past 2^53 it would round them, and Delete would take another row\n");
-    if (virt) {
-        P("%s_data! : {} => Val\n%s_data! = |{}| {\n"
-          "    total = Db.scalar!(\"SELECT COUNT(*) FROM %s\", [])\n"
-          "    rows = Db.query!(\"SELECT %s, ROW_NUMBER() OVER (ORDER BY %s) - 1 AS lyn_at FROM %s ORDER BY %s LIMIT 5000\", [])\n"
-          "    Lyn.obj([(\"total\", total), (\"shown\", if total > 5000 { 5000 } else { total }), (\"rows\", rows)])\n}\n\n", fn, fn, table, cols.data, order, table, order);
-    } else {
-        P("%s_data! : I64 => Val\n%s_data! = |page| {\n"
-          "    total = Db.scalar!(\"SELECT COUNT(*) FROM %s\", []).to_i64(0)\n"
-          "    last = if total == 0 { 1 } else { (total + 24) // 25 }\n"
-          "    now = if page > last { last } else if page < 1 { 1 } else { page }\n"
-          "    rows = Db.query!(\"SELECT %s FROM %s ORDER BY %s LIMIT 25 OFFSET ?\", [Lyn.int((now - 1) * 25)])\n"
-          "    Lyn.obj([(\"total\", Lyn.int(total)), (\"page\", Lyn.int(now)), (\"last\", Lyn.int(last)), (\"rows\", rows)])\n}\n\n", fn, fn, table, cols.data, table, order);
-    }
-    if (whole) P("# What was typed for a whole number\nwhole! : Val, Str, Bool => Val\nwhole! = |given, label, may_be_empty| {\n"
-                 "    typed = given.to_str().trim()\n"
-                 "    if typed.is_empty() { return if may_be_empty { Lyn.null_val } else { Lyn.int(0) } }\n"
-                 "    match I64.from_str(typed) {\n        Ok(n) => Lyn.int(n)\n        Err(_) => Lyn.throw!(422, \"${label} has to be a whole number\")\n    }\n}\n\n");
-    if (number) P("# What was typed for a number\nnumber! : Val, Str, Bool => Val\nnumber! = |given, label, may_be_empty| {\n"
-                  "    typed = given.to_str().trim()\n"
-                  "    if typed.is_empty() { return if may_be_empty { Lyn.null_val } else { Lyn.num(0) } }\n"
-                  "    match F64.from_str(typed) {\n        Ok(n) => if n > -1.0e300 and n < 1.0e300 { Lyn.num(n) } else { Lyn.throw!(422, \"${label} has to be a number\") }\n        Err(_) => Lyn.throw!(422, \"${label} has to be a number\")\n    }\n}\n\n");
-
-    P("%s%s! : Val => Html\n%s! = |_props| {\n    Lyn.page_title!(\"%s\")\n", auth ? "-- @Auth\n" : "", comp, comp, title);
-    if (virt) P("    list = State.use!(\"list\", %s_data!({}))\n    top = State.use!(\"top\", 0)\n", fn);
-    else P("    list = State.use!(\"list\", %s_data!(Lyn.str(Http.query!(\"page\")).to_i64(1)))\n", fn);
-    for (int i = 0; i < nf; i++) P("    %s = State.use!(\"%s\", %s)\n", var[i], var[i], strcmp(f[i].type, "bool") == 0 ? "False" : "\"\"");
-    P("\n    <section class=\"crud\">\n        <h1>%s <small>({list.get(\"total\")})</small></h1>\n"
-      "        <form class=\"crud-form\" onSubmit={|e| {\n            e.preventDefault()\n            $list = %s_create!(", title, fn);
-    for (int i = 0; i < nf; i++) P("%s%s", i ? ", " : "", var[i]);
-    P(")\n");
-    for (int i = 0; i < nf; i++) P("            $%s = %s\n", var[i], strcmp(f[i].type, "bool") == 0 ? "False" : "\"\"");
-    P("        }}>\n");
+    P("%s%s :: Component\n%s = do\n  Page.title \"%s\"\n", auth ? "-- @Auth\n" : "", fn, fn, title);
+    if (virt) P("  first <- %sList 5000\n  list <- state first\n  top <- state (0 :: Int)\n", fn);
+    else P("  start <- Http.query \"page\"\n  first <- %sList (fromMaybe 1 (readText start))\n  list <- state first\n", fn);
+    for (int i = 0; i < nf; i++) P("  %s <- state %s\n", var[i], IS_BOOL(i) ? "False" : "\"\"");
+    P("  return\n    <section class=\"crud\">\n      <h1>%s <small>({list.total})</small></h1>\n"
+      "      <form class=\"crud-form\" onSubmit={do { list =: %sAdd", title, fn);
+    for (int i = 0; i < nf; i++) P(" %s", var[i]);
+    for (int i = 0; i < nf; i++) P("; %s =: %s", var[i], IS_BOOL(i) ? "False" : "\"\"");
+    P(" }}>\n");
     for (int i = 0; i < nf; i++) {
-        char label[96];
-        label_of(f[i].name, label, sizeof(label));
-        if (strcmp(f[i].type, "bool") == 0) P("            <label><input type=\"checkbox\" name=\"%s\" checked={%s} onChange={|e| { $%s = e.target.checked }} /> %s</label>\n", f[i].name, var[i], var[i], label);
-        else P("            <label>%s <input type=\"%s\"%s name=\"%s\"%s value={%s} onInput={|e| { $%s = e.target.value }} /></label>\n", label,
+        if (IS_BOOL(i)) P("        <label><input type=\"checkbox\" name=\"%s\" checked={%s} onChange={\\e -> %s =: targetChecked e} /> %s</label>\n", f[i].name, var[i], var[i], label[i]);
+        else P("        <label>%s <input type=\"%s\"%s name=\"%s\"%s value={%s} onInput={\\e -> %s =: targetValue e} /></label>\n", label[i],
                strcmp(f[i].type, "string") == 0 ? "text" : "number", strcmp(f[i].type, "float") == 0 ? " step=\"any\"" : "", f[i].name, i == 0 ? " required" : "", var[i], var[i]);
     }
-    P("            <button type=\"submit\">Add</button>\n        </form>\n");
-    if (virt) {
-        /* every row is 36px high, so the page knows which ones are in view and draws only those */
-        P("        <div class=\"crud-rows\" style=\"height: 70vh; overflow: auto\" onScroll={|e| { $top = Math.floor(e.target.scrollTop / 36) }}>\n"
-          "            <table>\n                <thead><tr>%s<th></th></tr></thead>\n                <tbody>\n"
-          "                    <tr style={if top > 10 { \"height: ${((top - 10) * 36).to_str()}px\" } else { \"height: 0\" }}></tr>\n"
-          "                    {list.get(\"rows\").keep_if(|r| r.get(\"lyn_at\") >= top - 10 and r.get(\"lyn_at\") < top + 50).map(|r| (\n"
-          "                        <tr key={r.get(\"%s\")} style=\"height: 36px\">%s<td><button type=\"button\" onClick={|| { $list = %s_delete!(r.get(\"%s\")) }}>Delete</button></td></tr>\n"
-          "                    ))}\n"
-          "                    <tr style={if list.get(\"shown\") > top + 50 { \"height: ${((list.get(\"shown\") - top - 50) * 36).to_str()}px\" } else { \"height: 0\" }}></tr>\n"
-          "                </tbody>\n            </table>\n        </div>\n", head.data, key->as, cells.data, fn, key->as);
-    } else {
-        P("        <table>\n            <thead><tr>%s<th></th></tr></thead>\n            <tbody>\n"
-          "                {list.get(\"rows\").map(|r| (\n"
-          "                    <tr key={r.get(\"%s\")}>%s<td><button type=\"button\" onClick={|| { $list = %s_delete!(r.get(\"%s\"), list.get(\"page\")) }}>Delete</button></td></tr>\n"
-          "                ))}\n            </tbody>\n        </table>\n"
-          "        <nav class=\"pager\">\n"
-          "            {if list.get(\"page\") > 1 { <a href={\"?page=${(list.get(\"page\") - 1).to_str()}\"}>Previous</a> } else { \"\" }}\n"
-          "            <span> Page {list.get(\"page\")} of {list.get(\"last\")} </span>\n"
-          "            {if list.get(\"page\") < list.get(\"last\") { <a href={\"?page=${(list.get(\"page\") + 1).to_str()}\"}>Next</a> } else { \"\" }}\n"
-          "        </nav>\n", head.data, key->as, cells.data, fn, key->as);
-    }
-    P("    </section>\n}\n\n");
+    P("        <button type=\"submit\">Add</button>\n      </form>\n");
+    /* every row is 36px high, so the page knows which ones are in view and draws only those */
+    if (virt) P("      <div class=\"crud-rows\" style=\"height: 70vh; overflow: auto\" onScroll={\\e -> top =: targetScroll e `div` 36}>\n");
+    P("      <table>\n        <thead><tr><th>%s</th>", lyn_strcasecmp(key->as, "id") == 0 ? "Id" : "Row");
+    for (int i = 0; i < nf; i++) P("<th>%s</th>", label[i]);
+    P("<th></th></tr></thead>\n        <tbody>\n");
+    if (virt) P("          <tr style={\"height: \" <> tshow (max 0 (top - 10) * 36) <> \"px\"}></tr>\n");
+    P("          {[ <tr key={r.rowKey}%s><td>{r.rowKey}</td>", virt ? " style=\"height: 36px\"" : "");
+    for (int i = 0; i < nf; i++) P(IS_BOOL(i) ? "<td>{if r.%s then \"yes\" else \"no\"}</td>" : "<td>{r.%s}</td>", var[i]);
+    P("<td><button type=\"button\" onClick={list =: %sDelete r.rowKey list.page}>Delete</button></td></tr> | r <- %s ]}\n", fn, virt ? "take 60 (drop (top - 10) list.rows)" : "list.rows");
+    if (virt) P("          <tr style={\"height: \" <> tshow (max 0 (min 5000 list.total - top - 50) * 36) <> \"px\"}></tr>\n");
+    P("        </tbody>\n      </table>\n");
+    if (virt) P("      </div>\n");
+    else P("      <nav class=\"pager\">\n"
+           "        {if list.page > 1 then <a href={\"?page=\" <> tshow (list.page - 1)}>Previous</a> else mempty}\n"
+           "        <span> Page {list.page} of {list.lastPage} </span>\n"
+           "        {if list.page < list.lastPage then <a href={\"?page=\" <> tshow (list.page + 1)}>Next</a> else mempty}\n"
+           "      </nav>\n");
+    P("    </section>\n\n");
 
-    P("-- @Rpc\n%s\n-- @RateLimit(60, 60)\n%s_create! : ", guard, fn);
-    for (int i = 0; i < nf; i++) P("%sVal", i ? ", " : "");
-    P(" => Val\n%s_create! = |", fn);
-    for (int i = 0; i < nf; i++) P("%s%s", i ? ", " : "", var[i]);
-    P("| {\n");
-    if (strcmp(f[0].type, "string") == 0) { char label[96]; label_of(f[0].name, label, sizeof(label)); P("    if %s.to_str().trim().is_empty() { return Lyn.throw!(422, \"%s is required\") }\n", var[0], label); }
-    P("    added = Db.try_exec!(\"INSERT INTO %s (", table);
-    for (int i = 0; i < nf; i++) { char *c = sql_in_roc(f[i].name); P("%s%s", i ? ", " : "", c); free(c); }
+    P("-- @Rpc\n%s\n-- @RateLimit 60 60\n%sAdd :: ", guard, fn);
+    for (int i = 0; i < nf; i++) P("%s -> ", IS_BOOL(i) ? "Bool" : "Text");
+    P("Server %sList\n%sAdd", comp, fn);
+    for (int i = 0; i < nf; i++) P(" %s", var[i]);
+    P(" = do\n");
+    if (strcmp(f[0].type, "string") == 0) P("  when (T.null (T.strip %s)) $ fail' 422 \"%s is required\"\n", var[0], label[0]);
+    P("  values <- sequence\n");
+    for (int i = 0; i < nf; i++) {
+        const char *open = i ? ", " : "[ ", *empty = f[i].nullable ? "True" : "False";
+        if (strcmp(f[i].type, "int") == 0) P("    %swhole %s \"%s\" %s\n", open, var[i], label[i], empty);
+        else if (strcmp(f[i].type, "float") == 0) P("    %snumber %s \"%s\" %s\n", open, var[i], label[i], empty);
+        else if (!IS_BOOL(i) && f[i].nullable && i) P("    %spure (if T.null %s then Db.p (Nothing :: Maybe Text) else Db.p %s)\n", open, var[i], var[i]);
+        else P("    %spure (Db.p %s)\n", open, var[i]);
+    }
+    P("    ]\n  added <- Db.tryExec \"INSERT INTO %s (", table);
+    for (int i = 0; i < nf; i++) { char *c = sql_in_text(f[i].name); P("%s%s", i ? ", " : "", c); free(c); }
     P(") VALUES (");
     for (int i = 0; i < nf; i++) P("%s", i ? ", ?" : "?");
-    P(")\", [\n");
-    for (int i = 0; i < nf; i++) {
-        char label[96];
-        label_of(f[i].name, label, sizeof(label));
-        const char *empty = f[i].nullable ? "True" : "False";
-        if (strcmp(f[i].type, "int") == 0) P("        whole!(%s, \"%s\", %s),\n", var[i], label, empty);
-        else if (strcmp(f[i].type, "float") == 0) P("        number!(%s, \"%s\", %s),\n", var[i], label, empty);
-        else if (strcmp(f[i].type, "bool") == 0) P("        Lyn.int(if %s.truthy() { 1 } else { 0 }),\n", var[i]);
-        else if (f[i].nullable && i) P("        if %s.to_str().is_empty() { Lyn.null_val } else { Lyn.str(%s.to_str()) },\n", var[i], var[i]);
-        else P("        Lyn.str(%s.to_str()),\n", var[i]);
-    }
-    P("    ])\n    match added {\n        Ok(1) => %s_data!(%s)\n        _ => Lyn.throw!(422, \"The row wasn't added\")\n    }\n}\n\n", fn, virt ? "{}" : "1");
+    P(")\" values\n  case added of\n    Right 1 -> %sList %s\n    _ -> fail' 422 \"The row wasn't added\"\n\n", fn, virt ? "5000" : "1");
 
-    P("-- @Rpc\n%s\n-- @RateLimit(60, 60)\n%s_delete! : Val%s => Val\n%s_delete! = |id%s| {\n"
-      "    match Db.try_exec!(\"DELETE FROM %s WHERE %s = ?\", [if id.is_null() { id } else { Lyn.str(id.to_str()) }]) {\n"
-      "        Ok(0) => Lyn.throw!(409, \"Nothing was deleted: the row isn't there any more, or the database keeps it\")\n"
-      "        Ok(_) => %s_data!(%s)\n"
-      "        Err(_) => Lyn.throw!(409, \"The row wasn't deleted\")\n    }\n}\n",
-      guard, fn, virt ? "" : ", I64", fn, virt ? "" : ", page", table, idcol, fn, virt ? "{}" : "page");
+    P("-- @Rpc\n%s\n-- @RateLimit 60 60\n%sDelete :: Text -> Int -> Server %sList\n%sDelete key %s = do\n"
+      "  gone <- Db.tryExec \"DELETE FROM %s WHERE %s = ?\" [Db.p key]\n  case gone of\n"
+      "    Right 0 -> fail' 409 \"Nothing was deleted: the row isn't there any more, or the database keeps it\"\n"
+      "    Right _ -> %sList %s\n    Left _ -> fail' 409 \"The row wasn't deleted\"\n",
+      guard, fn, comp, fn, virt ? "_" : "now", table, idcol, fn, virt ? "5000" : "now");
+#undef IS_BOOL
     free(table);
     free(idcol);
-    lynbuf_free(&cells); lynbuf_free(&cols); lynbuf_free(&head);
     return lynbuf_steal(&b);
 }
 #undef P
@@ -658,7 +638,7 @@ static void columns_left_out(LynDb *db, const char *table, const CrudField *f, i
         for (int k = 0; k < nf; k++) here = here || lyn_strcasecmp(f[k].name, name) == 0;
         bool none = !preset || preset->type == LYN_NULL, right = gives_rights(name);
         if (here || !lyn_obj_get_int(c, "notnull", 0) || (!secret && !right && (!none || lyn_obj_get_int(c, "pk", 0)))) continue;
-        lynbuf_puts(out, "# Not on this page: ");
+        lynbuf_puts(out, "-- Not on this page: ");
         for (const char *p = name; *p; p++) lynbuf_putc(out, (unsigned char)*p < ' ' || *p == '\\' ? '?' : *p); /* (a name may have a line break) */
         lynbuf_puts(out, secret ? ", a secret" : right ? ", which says who may do what" : "");
         lynbuf_puts(out, none ? ". It is NOT NULL: adding a row fails until the function below that adds one gives it a value.\n"

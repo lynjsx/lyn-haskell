@@ -32,10 +32,10 @@ static LynVal *str_list(const char *const *items) {
 static const char *ghc_version(void) { const char *v = getenv("LYN_GHC_VERSION"); return v && *v ? v : "9.10.3"; }
 
 LynVal *lyn_port_framework(const char *ext) {
-    static const char *const K[] = {"and", "app", "as", "break", "crash", "dbg", "else", "expect", "exposes", "exposing", "for", "if", "import", "in",
-                                    "is", "match", "module", "or", "package", "packages", "platform", "provides", "requires", "return", "var", "where",
-                                    "while", "with", "True", "False", "Bool", "Str", "List", "Dict", "Set", "Try", "Ok", "Err", "I64", "U64", "F64",
-                                    "Dec", "Val", "Html", "Lyn", "Db", "Auth", "State", "lynh", NULL};
+    static const char *const K[] = {"case", "class", "data", "deriving", "do", "else", "forall", "if", "import", "in", "infixl", "infixr", "instance", "let", "module",
+                                    "newtype", "of", "qualified", "return", "pure", "then", "type", "where", "True", "False", "Just", "Nothing", "Left", "Right", "Int",
+                                    "Integer", "Double", "Bool", "Text", "Maybe", "Either", "Map", "Set", "Html", "Component", "Server", "Handler", "state", "context",
+                                    "Db", "Auth", "Http", "Queue", "Live", "lynh", NULL};
     const char *ver = LYN_HS_VERSION; /* "lynh 0.1.1" */
     if (strncmp(ver, LYN_TOOL " ", sizeof(LYN_TOOL)) == 0) ver += sizeof(LYN_TOOL);
     LynVal *f = lyn_obj();
@@ -81,29 +81,29 @@ static LynVal *text_obj(const char *const T[][2]) {
 LynVal *lyn_port_studio_text(void) {
     static const char *const T[][2] = {
         {"envEmpty", "No .env variables loaded: put them in the app's <code>.env</code> file"},
-        {"cacheEmpty", "Nothing is cached. Keep a slow result with <code>Cache.set!(\"key\", value, 600)</code> and read it with "
-                       "<code>Cache.get!(\"key\")</code>."},
+        {"cacheEmpty", "Nothing is cached. Keep a slow result with <code>Cache.set \"key\" value 600</code> and read it with "
+                       "<code>Cache.get \"key\"</code>."},
         {"servicesEmpty", "No remote microservices registered: a Lyn Haskell app calls no other services by itself."},
-        {"rpcPlaceholder", "Server function name (e.g. Shop.order)"},
+        {"rpcPlaceholder", "Server function name (e.g. App.Shop.order)"},
         {"middlewareEmpty", "No global middlewares: every request gets the built-in security headers and the cross-site check."},
         {"accountsEmpty", "No accounts discovered. Name the accounts table in lyn.json: <code>\"auth\": {\"table\": \"users\"}</code>, "
                           "or create a <code>users</code> table."},
         {"dbNotConnected", "No database connected. Set <code>\"database\": \"database/app.sqlite\"</code> in lyn.json."},
-        {"queueEmpty", "No active or delayed jobs in queue. Push a job with <code>Queue.push!(\"job_name\", payload)</code> and "
-                       "handle it in a function with <code>-- @Job(\"job_name\")</code>."},
-        {"queueProgressEmpty", "No tracked progress yet. Call <code>Queue.progress!(50, \"Writing\")</code> inside a "
+        {"queueEmpty", "No active or delayed jobs in queue. Push a job with <code>Queue.push \"job_name\" value</code> and "
+                       "handle it in a function with <code>-- @Job \"job_name\"</code>."},
+        {"queueProgressEmpty", "No tracked progress yet. Call <code>Queue.progress 50 \"Writing\"</code> inside a "
                                "<code>-- @Job</code> function."},
-        {"liveEmpty", "No channels. Pages may follow one after <code>Live.allow!(\"orders\", \"auth\")</code> in a "
+        {"liveEmpty", "No channels. Pages may follow one after <code>Live.allow \"orders\" \"auth\"</code> in a "
                       "function with <code>-- @Init</code>."},
-        {"liveEventsEmpty", "No events yet. The app sends one with <code>Live.publish!(\"orders\", payload)</code>."},
-        {"schedulesEmpty", "No scheduled tasks. Write <code>-- @Schedule(\"0 3 * * *\")</code> above a function in a <code>.lynh</code> file."},
+        {"liveEventsEmpty", "No events yet. The app sends one with <code>Live.publish \"orders\" value</code>."},
+        {"schedulesEmpty", "No scheduled tasks. Write <code>-- @Schedule \"0 3 * * *\"</code> above a function in a <code>.lynh</code> file."},
         {"schedulesNote", "<code>lynh serve</code> runs due tasks itself, unless <code>LYN_JOBS=off</code> is in .env. Run now runs a "
                           "task in a process of its own, and is skipped while the task runs in this server. Another server of the same app "
                           "doesn't know of that."},
-        {"mailEmpty", "No mail yet. Mail sent with <code>Mail.send!(\"ann@example.com\", \"Hello\", \"Welcome\")</code> shows here, also when "
+        {"mailEmpty", "No mail yet. Mail sent with <code>Mail.send \"ann@example.com\" \"Hello\" \"Welcome\"</code> shows here, also when "
                       "<code>lynh queue:work</code> sends it."},
         {"crudAuthLabel", "Protect with <code>-- @Auth</code>"},
-        {"bundlePlaceholder", "{\"schema\":\"lyn-ui/v1\",\"name\":\"MyCard\",\"source\":\"MyCard! : Val => Html\\nMyCard! = |props| <div>...</div>\"}"},
+        {"bundlePlaceholder", "{\"schema\":\"lyn-ui/v1\",\"name\":\"MyCard\",\"source\":\"myCard :: Component\\nmyCard = return <div>...</div>\"}"},
         {NULL, NULL}};
     return text_obj(T);
 }
@@ -111,37 +111,39 @@ LynVal *lyn_port_studio_text(void) {
 LynVal *lyn_port_admin_text(void) {
     static const char *const T[][2] = {
         {"emptyTitle", "Quickstart — Annotate Functions &amp; Endpoints with -- @Admin"},
-        {"emptyIntro", "No admin functions or endpoints were discovered yet. Write <code>-- @Admin(...)</code> above any server function or "
+        {"emptyIntro", "No admin functions or endpoints were discovered yet. Write <code>-- @Admin</code> above any server function or "
                        "<code>-- @Route</code> function in a <code>.lynh</code> file (or give an endpoint a path under "
                        "<code>/api/admin/</code>):"},
         {"emptyCode",
-         "-- @Admin(group=\"Users\", type=\"table\", title=\"All Users\")\n"
-         "admin_users! : Str => Val\n"
-         "admin_users! = |search| Db.query!(\"SELECT id, name, email FROM users WHERE name LIKE ?\", [Str(\"%${search}%\")])\n"
+         "-- @Admin group=\"Users\" type=\"table\" title=\"All users\"\n"
+         "-- @Permission \"admin.access\"\n"
+         "adminUsers :: Text -> Server [Person]\n"
+         "adminUsers search = Db.query \"SELECT id, name, email FROM users WHERE name LIKE ?\" [Db.p (\"%\" <> search <> \"%\")]\n"
          "\n"
-         "-- @Admin(group=\"Users\", type=\"import\", title=\"Import Users CSV\", columns=\"name,email,role\")\n"
-         "admin_import_users! : Val => Str\n"
-         "admin_import_users! = |rows| {\n"
-         "    for row in rows.items() { ... }\n"
-         "    \"${rows.len().to_str()} rows\"\n"
-         "}"},
+         "-- @Admin group=\"Users\" type=\"import\" title=\"Import users\" columns=\"name,email,role\"\n"
+         "-- @Permission \"admin.access\"\n"
+         "importUsers :: [NewPerson] -> Server Text\n"
+         "importUsers rows = do\n"
+         "  forM_ rows $ \\r -> Db.insert \"INSERT INTO users (name, email, role) VALUES (?, ?, ?)\" [Db.p r.name, Db.p r.email, Db.p r.role]\n"
+         "  pure (tshow (length rows) <> \" rows\")"},
         {"discoveryAttribute", "-- @Admin"},
         {"discoveryRegistered", "-- @Admin"},
         {"groupSnippet",
-         "# How the tab \"{name}\" looks\n"
+         "-- How the tab \"{name}\" looks\n"
          "-- @Init\n"
-         "tab_{slugIdent}! : {} => {}\n"
-         "tab_{slugIdent}! = |{}| Lyn.admin_group!({nameJson}, {iconJson}, {order}, {descriptionJson})\n"
+         "tab_{slugIdent} :: Server ()\n"
+         "tab_{slugIdent} = Page.adminGroup {nameJson} {nameJson} {order} {iconJson}\n"
          "\n"
-         "# Another function on this tab, in any .lynh file:\n"
-         "-- @Admin(group={nameJson}, type=\"table\", title=\"New Panel\", order={nextOrder})\n"
-         "example_{slugIdent}! : {} => Val\n"
-         "example_{slugIdent}! = |{}| Db.query!(\"SELECT 1 AS id\", [])"},
+         "-- Another function on this tab, in any .lynh file:\n"
+         "-- @Admin group={nameJson} type=\"table\" title=\"New panel\" order={nextOrder}\n"
+         "-- @Permission \"admin.access\"\n"
+         "example_{slugIdent} :: Server [Item]\n"
+         "example_{slugIdent} = Db.query \"SELECT * FROM items\" []"},
         {"permissionAttr", "-- @Permission"},
         {"rbacDbWarn", "<strong>Database not connected:</strong> Discovered Permission Objects from <code>.lynh</code> files are shown "
                        "read-only. Set <code>\"database\"</code> in lyn.json to create Roles and User Groups."},
-        {"rbacNoPermissions", "No permission objects match. Add <code>Auth.is_allowed!(\"key\")</code> to a <code>.lynh</code> component, "
-                              "<code>-- @Permission(\"key\")</code> above a function, or define a custom permission object in the Permission "
+        {"rbacNoPermissions", "No permission objects match. Add <code>Auth.isAllowed \"key\"</code> to a <code>.lynh</code> component, "
+                              "<code>-- @Permission \"key\"</code> above a function, or define a custom permission object in the Permission "
                               "Objects tab."},
         {NULL, NULL}};
     return text_obj(T);
@@ -158,7 +160,7 @@ LynVal *lyn_port_admin_docs(void) {
     return d;
 }
 
-/* Annotations as the source writes them: -- @Auth("admin"), -- @RateLimit(10, 60) */
+/* Annotations as the source writes them: -- @Auth "admin", -- @RateLimit 10 60 */
 LynVal *lyn_describe_annotations(const LynVal *anns) {
     LynVal *out = lyn_arr();
     for (size_t i = 0; anns && anns->type == LYN_OBJ && i < anns->u.o.len; i++) {
@@ -167,26 +169,17 @@ LynVal *lyn_describe_annotations(const LynVal *anns) {
         LynBuf b;
         lynbuf_init(&b);
         lynbuf_appendf(&b, "-- @%s", name);
-        bool open = false;
         for (size_t j = 0; j < lyn_arr_len(args); j++) {
-            const LynVal *v = lyn_arr_get(args, j);
-            lynbuf_puts(&b, open ? ", " : "(");
-            open = true;
-            char *js = lyn_json_stringify(v);
-            lynbuf_puts(&b, js);
+            char *js = lyn_json_stringify(lyn_arr_get(args, j));
+            lynbuf_appendf(&b, " %s", js);
             free(js);
         }
         for (size_t j = 0; a && a->type == LYN_OBJ && j < a->u.o.len; j++) {
-            const char *k = a->u.o.entries[j].key;
-            const LynVal *v = a->u.o.entries[j].val;
-            if (k[0] == '_') continue;
-            lynbuf_puts(&b, open ? ", " : "(");
-            open = true;
-            char *js = lyn_json_stringify(v);
-            lynbuf_appendf(&b, "%s=%s", k, js);
+            if (a->u.o.entries[j].key[0] == '_') continue;
+            char *js = lyn_json_stringify(a->u.o.entries[j].val);
+            lynbuf_appendf(&b, " %s=%s", a->u.o.entries[j].key, js);
             free(js);
         }
-        if (open) lynbuf_putc(&b, ')');
         lyn_arr_push(out, lyn_str(b.data));
         lynbuf_free(&b);
     }

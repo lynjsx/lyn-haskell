@@ -23,6 +23,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Text.IO.Utf8 qualified as T
+import Data.Time
+import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import Data.Word
 import Lyn.Json
 import Numeric (showHex)
@@ -63,17 +65,20 @@ jobOf h mode c n = Job
 hashOf :: String -> String
 hashOf s = showHex (BS.foldl' (\h b -> (h `xor` fromIntegral b) * 1099511628211) (14695981039346656037 :: Word64) (T.encodeUtf8 (T.pack s))) ""
 
-writeIfNew :: FilePath -> String -> IO ()
+writeIfNew :: FilePath -> String -> IO Bool
 writeIfNew f s = do
   old <- try (T.readFile f) :: IO (Either IOException Text)
   let t = T.pack s
-  when (either (const True) (/= t) old) $ createDirectoryIfMissing True (takeDirectory f) >> T.writeFile f t
+  let new = either (const True) (/= t) old
+  when new $ createDirectoryIfMissing True (takeDirectory f) >> T.writeFile f t
+  pure new
 
 -- | run: GHC, which lynh dev keeps from one time to the next
 build :: Home -> Mode -> App -> Job -> (Job -> IO (Bool, [Message])) -> IO Built
 build h mode app job run
   | not (null app.errors) = pure (Built app.errors Nothing JNull)
   | otherwise = do
+      begun <- getCurrentTime
       let out = outOf mode app.config
           info = Info { comps = Map.fromList [ ((m.name, f.name), needsGuard f) | m <- app.modules, f <- m.funs, isComponent f ]
                       , rpcs = Set.fromList [ (m.name, f.name) | m <- app.modules, f <- m.funs, isRpc f ]
@@ -83,8 +88,8 @@ build h mode app job run
       self <- getExecutablePath >>= getModificationTime
       old <- listAll job.srcDir
       forM_ (filter (`notElem` map fst sources) old) $ \f -> unless (takeFileName f == "Main.hs") $ removeFile f
-      forM_ sources $ \(f, s) -> writeIfNew f (s ++ "-- " ++ show self ++ "\n")
-      writeIfNew (job.srcDir </> "Main.hs") (mainModule app)
+      changed <- forM sources $ \(f, s) -> writeIfNew f (s ++ "-- " ++ show self ++ "\n")
+      _ <- writeIfNew (job.srcDir </> "Main.hs") (mainModule app)
       createDirectoryIfMissing True out
       mainC <- compileMain h out
       case mainC of
@@ -97,7 +102,11 @@ build h mode app job run
             names <- runtimeNames h.dir
             let (js, jsErrs) = browserCode names parts
             if not (null jsErrs) then pure (Built jsErrs Nothing JNull) else do
-              let man = manifestOf mode app js
+              now <- getCurrentTime
+              let man0 = manifestOf mode app js
+                  took = JObject [ ("durationMs", JInt (round (diffUTCTime now begun * 1000))), ("compiledFiles", JInt (toInteger (length (filter id changed)))), ("totalFiles", JInt (toInteger (length sources)))
+                                 , ("time", JText (T.pack (formatTime defaultTimeLocale "%H:%M:%S" now))), ("timestamp", JInt (floor (utcTimeToPOSIXSeconds now))) ]
+                  man = case man0 of { JObject l | mode == Dev -> JObject (("compile", took) : l); j -> j }
               T.writeFile (out </> "app.json.new") (T.decodeUtf8 (encode man))
               pure (Built [] (Just job.output) man)
   where relTo d f = fromMaybe f (stripPrefix (d ++ "/") f)
@@ -119,7 +128,7 @@ coded e = case break (== ':') e.message of
 
 compileMain :: Home -> FilePath -> IO (Maybe String)
 compileMain h out = do
-  writeIfNew (out </> "main.c") (unlines
+  _ <- writeIfNew (out </> "main.c") (unlines
     [ "/* Starts the server; the app in it is Haskell */", "#include <stddef.h>"
     , "#include \"lyn_hs.h\""
     , "extern void hs_init_with_rtsopts(int *, char ***);", "extern void hs_init_ghc(int *, char ***, void *);"
@@ -246,7 +255,7 @@ manifestOf mode app js = JObject
           title = case lookup "title" a.named of { Just t -> t; Nothing -> str (words' f.name) }
           (method, path) = case annArgs "Route" f of { [x, y] -> ([("method", x)], [("path", y)]); _ -> ([("method", str "POST")], []) }
       in obj (common m f ++ [("fn", str (qualified m f)), ("group", get "group" "General"), ("label", title), ("title", title), ("description", get "description" f.doc), ("renderer", get "type" "form"), ("type", get "type" "form"), ("icon", get "icon" "")
-                            , ("order", fromMaybe (num 100) (lookup "order" a.named)), ("danger", fromMaybe (JBool False) (lookup "danger" a.named)), ("kind", str (if hasAnn "Route" f then "endpoint" else "rpc")), ("params", params f)] ++ method ++ path)
+                            , ("order", fromMaybe (num 100) (lookup "order" a.named)), ("danger", fromMaybe (JBool False) (lookup "danger" a.named)), ("kind", str (if hasAnn "Route" f then "endpoint" else if hasAnn "Rpc" f then "rpc" else "admin_rpc")), ("params", params f)] ++ method ++ path)
     words' = \case { c : r -> toUpper c : concatMap (\x -> if isUpper x then [' ', toLower x] else [x]) r; [] -> [] }
 
 errJson :: Config -> Err -> Json

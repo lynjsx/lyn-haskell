@@ -39,6 +39,9 @@ class Wire a where
   -- | Is null one of its values? Then 'Just' has to be written around it.
   hasNull :: Proxy a -> Bool
   hasNull _ = False
+  -- Is it always a text, so that it can be the name of a field?
+  isName :: Proxy a -> Bool
+  isName _ = False
 
 what :: Json -> Text
 what = \case
@@ -104,6 +107,7 @@ instance Wire Text where
   fromWire = \case
     JText t -> Right t
     j -> Left ("a text is needed, not " <> what j)
+  isName _ = True
 instance Wire Char where
   toWire = JText . T.singleton
   fromWire = \case
@@ -152,8 +156,11 @@ instance (Wire a, Wire b, Wire c, Wire d) => Wire (a, b, c, d) where
   toWire (a, b, c, d) = JList [toWire a, toWire b, toWire c, toWire d]
   fromWire = \case { JList [a, b, c, d] -> (,,,) <$> fromWire a <*> fromWire b <*> fromWire c <*> fromWire d; j -> Left ("four values are needed, not " <> what j) }
 instance (Ord k, Wire k, Wire v) => Wire (Map k v) where
-  toWire m = JList [JList [toWire k, toWire v] | (k, v) <- Map.toAscList m]
-  fromWire j = Map.fromList <$> fromWire j
+  toWire m | isName (Proxy :: Proxy k) = JObject [(k, toWire v) | (k', v) <- Map.toAscList m, JText k <- [toWire k']]
+           | otherwise = JList [JList [toWire k, toWire v] | (k, v) <- Map.toAscList m]
+  fromWire = \case
+    JObject l | isName (Proxy :: Proxy k) -> Map.fromList <$> mapM (\(k, v) -> (,) <$> fromWire (JText k) <*> fromWire v) l
+    j -> Map.fromList <$> fromWire j
 instance (Ord a, Wire a) => Wire (Set a) where
   toWire = JList . map toWire . Set.toAscList
   fromWire j = Set.fromList <$> fromWire j
