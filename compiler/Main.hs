@@ -52,8 +52,10 @@ main = do
       Right c -> readApp c >>= printJson . graphJson . analyse c
     "build" : r -> buildFor r
     "new" : r -> new r >>= \case { Left e -> stop e; Right t -> putStr t }
+    ["schedule:run", n, d] -> made Dev d >>= \p -> handOver p ["schedule:run", n, d]
+    ["schedule:run", n] -> made Dev "." >>= \p -> handOver p ["schedule:run", n, "."]
     c : r | "make:" `isPrefixOf` c -> make (drop 5 c) r >>= \case { Left e -> stop e; Right t -> putStr t }
-          | c `elem` ["list", "migrate", "queue:work", "queue:stats", "schedule:list", "schedule:run"] -> made Dev (folderOf r) >>= \p -> handOver p (c : r)
+          | c `elem` ["list", "migrate", "queue:work", "queue:stats", "schedule:list"] -> made Dev (folderOf r) >>= \p -> handOver p (c : r)
           | c `elem` ["ui:list", "ui:add", "clear"] -> do { h <- findHome; handOver (h.dir </> "build/lyn-host") (c : r) }
           | otherwise -> stop ("Unknown command " ++ c ++ ". See: lynh help")
 

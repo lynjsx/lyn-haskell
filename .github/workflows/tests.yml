@@ -1,0 +1,61 @@
+# Builds Lyn Haskell and runs its tests on Linux and macOS, with the GHC that it is made for
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GHC_VERSION: "9.10.3"
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            ghc: x86_64-ubuntu20_04-linux
+            sha256: b6200c32a56f26f5d2ff77c92481a47a53bb3d43cbc82b59a997aed2ad5fd937
+          - os: macos-15
+            ghc: aarch64-apple-darwin
+            sha256: 9f50ddd87be5cb994c719402778d6c7fdd341934fd4fbc0fcc3ecb40d49f860c
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: SQLite and what GHC needs
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev sqlite3 libgmp-dev libtinfo-dev
+      - name: GHC
+        env:
+          NAME: ghc-${{ env.GHC_VERSION }}-${{ matrix.ghc }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o ghc.tar.xz "https://downloads.haskell.org/~ghc/$GHC_VERSION/$NAME.tar.xz"
+          echo "$SHA256  ghc.tar.xz" | shasum -a 256 -c -
+          mkdir ghc-files && tar -xJf ghc.tar.xz -C ghc-files --strip-components 1
+          cd ghc-files
+          ./configure --prefix="$RUNNER_TEMP/ghc"
+          make install
+          echo "$RUNNER_TEMP/ghc/bin" >> "$GITHUB_PATH"
+      - run: ghc --version
+      - run: npm ci --ignore-scripts
+      - run: make
+      - run: make test
+      - run: make check-demos

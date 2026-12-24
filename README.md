@@ -79,14 +79,17 @@ It is written on macOS with Apple silicon, and only tried there. Linux is meant 
   compile error. A test draws several hundred expressions on both sides and compares them.
 - Errors at their line in the `.lynh` file, also those of GHC.
 - Pages, endpoints, server functions, SQLite, migrations, sessions, passwords, roles and permissions, jobs.
-- `lynh new`, `dev`, `serve`, `check`, `build`, `list`, `migrate`, `make:*`.
+- `lynh new`, `dev`, `serve`, `check`, `build`, `list`, `migrate`, `make:*`, `ui:add`, and a language server.
+- Lyn Studio while developing (`/_lyn/studio`) and the Admin Console (`/_lyn/admin`).
 - `.lhas` works wherever `.lynh` does.
+
+The [guides](docs/README.md) have more, and `examples/` three apps: a site, a small board and a kanban board with accounts.
 
 ## What is missing
 
-- The language server, source maps, the UI kit, larger examples and the guides.
-- Studio and Admin (`/_lyn/studio`, `/_lyn/admin`) open, but parts of them still show code of another port.
-- Mail, storage, cache and scheduled tasks are there and have no tests yet.
+- Source maps, and the attribute `permission="..."` of the other ports.
+- The examples roster, coop and forum of the other ports. The larger tests that Lyn C has for its server.
+- Demos of others' components in Studio.
 - The runtime for the browser is large: 400 KB, 60 KB compressed.
 - A loop inside a compiled library function that never allocates, such as `length (cycle [1])`, can't be interrupted. The
   server's worker is restarted after `LYN_MAX_SECONDS` (60), and requests that run at that moment fail.

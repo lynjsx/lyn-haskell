@@ -1,0 +1,37 @@
+# Lyn Haskell (.lynh)
+
+> The Haskell port of Lyn: components with markup and state in Haskell (GHC 9.10.3), made on the server, live in the browser. Version 0.1.0, incubating: early, not security-reviewed, may change.
+
+## Files and commands
+- `ui/**/*.lynh`, pages in `ui/pages`, other code in folders that `sources` in `lyn.json` names, SQL in `database/migrations/*.sql` (undo under `-- down`), files for everybody in `public/`. `.lhas` is the same kind of file
+- `lynh new|dev|serve|check|build|list|migrate|make:page|make:component|make:api|make:job|make:migration|queue:work|queue:stats|schedule:list|schedule:run|ui:list|ui:add|clear|lsp`
+
+## Comments above a function (`-- @...`)
+- `-- @Page "/jobs/{id}"`, `-- @Layout`, `-- @NoLayout`, `-- @NotFound` on a `Component`. `ui/pages/shop.lynh` with a component `shop` is the page `/shop` without any
+- `-- @Rpc`: callable from handlers. Needs one of `-- @Public`, `-- @Auth`, `-- @Auth "role"`, `-- @Permission "key"`, or it is not compiled
+- `-- @Route GET "/api/items"`: its result is sent as JSON. Open to all without a guard
+- `-- @RateLimit 10 60` (calls, seconds), `-- @Job "name"`, `-- @Schedule "*/5 * * * *"`, `-- @Init`, `-- @Admin title="Orders" type="table" group="Shop"`
+
+## Rules that are easy to get wrong
+- A component is a function ending in `Component`: `card :: Text -> Html -> Component`, used as `<Card title="x">...</Card>`; attributes are the parameters by name, `children` is what stands between the tags, `Maybe` ones may be left out
+- `return` is followed by markup: `return <p>{x}</p>`, or markup indented on the next lines
+- Only `n <- state first`, `context "key" first`, `live "channel" first` and `liveFrom "channel" function` are reactive, and `let`s computed from them. The name reads as the plain value
+- Set state only in handlers: `n =: n + 1`, `n += 1`, `items %= (++ [x])`, `x <~ action`
+- Handlers: `onClick={n += 1}`, `onInput={\e -> text =: targetValue e}`, `onSubmit={do { save text; text =: "" }}`. A form isn't sent by the browser
+- `x =: saveIt draft` calls a server function and waits; `r <- attempt (call (saveIt draft))` catches a refusal
+- `if a then <b>x</b> else mempty`; lists are comprehensions: `{[ <li key={x.id}>{x.name}</li> | x <- items ]}`
+- Give rows a type: `items <- Db.query "SELECT id, name FROM items" [] :: Server [Item]`
+- Functions and types of another file need an import (`app/shop.lynh` is `App.Shop`), components don't
+- No `module` line, no extensions and no imports for `T` (Data.Text), `Map`, `Set`, `Db`, `Auth`, `Http`, `Queue`, `Cache`, `Mail`, `Storage`, `Live`, `Crypto`, `Page`, `Env`
+- A component with state can't get a value that changes in the browser as a parameter: use a context
+- After signing in or out: `do { navigate "/"; reload }`
+
+## Functions
+- Database: `Db.query sql [Db.p value]`, `Db.one`, `Db.value`, `Db.exec`, `Db.insert`, `Db.tryExec`, `Db.transaction`
+- Sign-in: `Auth.login`, `Auth.logout`, `Auth.user`, `Auth.hashPassword`, `Auth.verifyPassword password hash`, `Auth.isAllowed`, `Auth.requirePermission`, `Auth.grant` (in `@Init`), `Auth.sessionGet`, `Auth.sessionSet`
+- Request: `Http.param "id"`, `Http.query "q"`, `Http.body`, `Http.files`; answers: `Http.redirect`, `Http.respond`, `Http.respondJson`, `Http.respondCsv`, `Http.setStatus`
+- `fail' 422 "text"` ends the request; the visitor reads texts of a status below 500. `invalid [("field", "text")]`, `require ok 403 "text"`
+- More: `Live.publish`, `Live.allow`, `Cache.remember`, `Queue.push`, `Mail.send`, `Storage.put`, `Storage.putUpload`, `Env.get`
+
+## Guides
+- docs/README.md lists them; docs/limits.md says what is missing; docs/security.md what an app has to do itself

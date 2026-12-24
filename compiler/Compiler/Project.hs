@@ -334,8 +334,9 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
       | otherwise = fill (zip (f.params ++ repeat "") f.paramTypes) (\_ e -> "(" ++ e ++ ")")
       where
         given = [(k, p, e) | (k, p, e) <- t.given, k /= "key"]
-        -- trend="+2" is enough for a Maybe Text
-        literal e = case dropWhile (== ' ') e of { '"' : r -> plainEnd r; _ -> False }
+        -- trend="+2" is enough for a Maybe Text, and size={3} for a Maybe Int
+        literal e = case dropWhile (`elem` " (") (unmarked e) of { '"' : r -> plainEnd r; r -> let w = trim (takeWhile (/= ')') r) in w `elem` ["True", "False"] || not (null w) && all (\c -> isDigit c || c == '.') w }
+        unmarked = \case { '{' : '-' : r -> let end = \case { '-' : '}' : x -> x; _ : x -> end x; [] -> [] } in unmarked (end r); e -> e }
         plainEnd = \case { '\\' : _ : r -> plainEnd r; '"' : r -> all (`elem` " \n") r; _ : r -> plainEnd r; [] -> False }
         fill wanted put = do
           forM_ given $ \(k, p, _) -> when (k `notElem` map fst wanted) $
@@ -355,7 +356,12 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
     pagesDir = maybe "" (\p -> normalise p ++ "/") cfg.pages
     inPages m = not (null pagesDir) && pagesDir `isPrefixOf` m.rel
     comps m = [f | f <- m.funs, isComponent f]
-    candidates = [ (m, f, k == (0 :: Int) && inPages m) | m <- mods, (k, f) <- zip [0 ..] (comps m) ]
+    candidates = [ (m, f, inPages m && Just f.name == ((.name) <$> pageOf m)) | m <- mods, f <- comps m ]
+    -- the page of a file: the component with the file's name, or the first one
+    pageOf m = case [ f | f <- comps m, map toLower f.name == filter isAlphaNum (stem m) ] of
+      f : _ -> Just f
+      [] | any (hasAnn "Page") (comps m) -> Nothing
+         | otherwise -> listToMaybe (comps m)
     stem m = map toLower (takeBaseName m.rel)
     isLayout (m, f, p) = hasAnn "Layout" f || f.name == "layout" || (p && stem m == "layout")
     isNotFound (m, f, p) = hasAnn "NotFound" f || f.name == "notFound" || (p && stem m `elem` ["notfound", "not_found", "not-found"])
@@ -367,7 +373,7 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
     allRoutes = [ (r, m, f) | c@(m, f, p) <- candidates, not (isLayout c), not (isNotFound c), Just r <- [route m f p] ]
     route m f p = case annArgs "Page" f of
       JText t : _ -> Just (T.unpack t)
-      _ | p, not (any (hasAnn "Page") (comps m)) -> Just (byFile (drop (length pagesDir) (dropExtension m.rel)))
+      _ | p -> Just (byFile (drop (length pagesDir) (dropExtension m.rel)))
       _ -> Nothing
     byFile f = case [ if take 1 d `elem` ["[", "{"] then "{" ++ filter (`notElem` "[]{}") d ++ "}" else map toLower d | d <- splitDirectories f, map toLower d /= "index" ] of
       [] -> "/"

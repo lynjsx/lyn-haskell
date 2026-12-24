@@ -492,3 +492,30 @@ int lyn_schedule_run(const char *dir, const char *id, int out) {
     close(out);
     return at == len ? 0 : 1;
 }
+
+/* lynh schedule:run NAME: once, now, due or not */
+int lyn_schedule_run_named(const char *dir, const char *name) {
+    LynVal *errors = NULL;
+    LynApp *app = lyn_app_load(dir, &errors);
+    if (!app) { lyn_print_errors(errors); lyn_free(errors); return 1; }
+    char err[512] = "";
+    LynVal *tasks = lyn_schedule_list(&app->schedule);
+    size_t n = lyn_arr_len(tasks), i = 0, len = strlen(name);
+    for (; i < n; i++) { /* App.Reports.weekly, or only weekly */
+        const char *t = lyn_obj_get_str(lyn_arr_get(tasks, i), "name", "");
+        size_t l = strlen(t);
+        if (strcmp(t, name) == 0 || (l > len && t[l - len - 1] == '.' && strcmp(t + l - len, name) == 0)) break;
+    }
+    bool ok = false;
+    if (i == n) fprintf(stderr, "There is no function %s with -- @Schedule. See: lynh schedule:list\n", name);
+    else {
+        double ms = -1;
+        int lock = lyn_activity_run_lock(app, i);
+        if (lock == -1) fprintf(stderr, "Not run: it is still running\n");
+        else if ((ok = lyn_run_task(app, i, lyn_obj_get_str(lyn_arr_get(tasks, i), "name", ""), lock, &ms, err, sizeof(err)))) printf("Ran %s in %.0f ms\n", name, ms);
+        else fprintf(stderr, "%s\n", err);
+    }
+    lyn_free(tasks);
+    lyn_app_free(app);
+    return ok ? 0 : 1;
+}

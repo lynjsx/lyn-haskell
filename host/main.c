@@ -156,7 +156,7 @@ static int migrate(int argc, char **argv) {
         lyn_app_free(app);
         return 1;
     }
-    bool back = flag(argc, argv, "--back");
+    bool back = flag(argc, argv, "--back") || flag(argc, argv, "--rollback");
     LynVal *done = app->db ? lyn_migrate_dir(app->db, dir, back) : NULL;
     if (!done) fprintf(stderr, "Nothing was changed: %s\n", app->db ? app->db->last_err : "the app has no \"database\" in lyn.json");
     for (size_t i = 0; i < lyn_arr_len(done); i++) printf("%s %s\n", back ? "undone" : "done  ", lyn_as_str(lyn_arr_get(done, i), ""));
@@ -198,6 +198,7 @@ int lyn_main(int argc, char **argv) {
     if (strcmp(cmd, "version") == 0 || strcmp(cmd, "--version") == 0 || strcmp(cmd, "-v") == 0) { puts(LYN_HS_VERSION); return 0; }
     if (strcmp(cmd, "studio:demo") == 0 && argc == 3) return lyn_studio_print_demo(argv[2]); /* for Studio only */
     if (strcmp(cmd, "schedule:run") == 0 && argc == 5 && strcmp(argv[4], "--studio") == 0) return lyn_schedule_run(argv[3], argv[2], 3); /* the same */
+    if (strcmp(cmd, "schedule:run") == 0 && argc == 4) return lyn_schedule_run_named(argv[3], argv[2]);
     if (strcmp(cmd, "serve") == 0 || strcmp(cmd, "dev") == 0) return serve(argc, argv);
     if (strcmp(cmd, "list") == 0) return list(argc, argv);
     if (strcmp(cmd, "ui:add") == 0) return ui_add(argc, argv);
