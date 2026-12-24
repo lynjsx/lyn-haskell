@@ -75,10 +75,14 @@ fs.rmSync(path.join(dir, 'ui/pages/other.lhas')); fs.writeFileSync(f, src(10)); 
 same((await ask(s, '/other')).status, 404, 'and its page too');
 await s.stop();
 fs.writeFileSync(f, src('x'));
-const t = await serve(dir, { command: 'dev' });
+const lynh = at('lynh'); // (another lynh may take the place of this one while it runs)
+fs.rmSync(lynh, { force: true });
+fs.linkSync(LYNH, lynh);
+const t = await serve(dir, { command: 'dev', lynh, env: { LYNH_HOME: ROOT } });
 check(/not in scope/.test((await ask(t, '/')).text), 'dev starts with a mistake too');
+fs.rmSync(lynh);
 fs.writeFileSync(f, src(3));
-await (async () => { for (let i = 0; i < 1000; i++) { try { if (/<b[^>]*>.*3.*<\/b>/.test((await ask(t, '/')).text)) return check(true, 'and goes on'); } catch { /* starts */ } await sleep(20); } check(false, 'and goes on'); })();
+await (async () => { for (let i = 0; i < 1000; i++) { try { if (/<b[^>]*>.*3.*<\/b>/.test((await ask(t, '/')).text)) return check(true, 'and goes on'); } catch { /* starts */ } await sleep(20); } check(false, 'and goes on', t.log); })();
 await t.stop();
 
 // The page of an app that doesn't start always has a reason, whatever is missing: the program itself, or the words

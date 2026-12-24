@@ -37,7 +37,8 @@ toolVersion :: String
 toolVersion = "0.1.0"
 
 -- | Where lynh's own files are: the library, the server, GHC
-data Home = Home { dir, ghcLib :: FilePath }
+-- | made: when this lynh was made; asked at the start, since another one may take its place while lynh dev runs
+data Home = Home { dir, ghcLib :: FilePath, made :: UTCTime }
 
 data Mode = Dev | Release deriving (Eq, Show)
 
@@ -46,11 +47,12 @@ data Built = Built { errors :: [Err], program :: Maybe FilePath, manifest :: Jso
 findHome :: IO Home
 findHome = do
   self <- getExecutablePath >>= canonicalizePath
+  time <- getModificationTime self
   given <- lookupEnv "LYNH_HOME"
   let h = fromMaybe (takeDirectory (takeDirectory self)) given
   l <- lookupEnv "LYNH_GHC_LIBDIR"
   g <- try (T.readFile (h </> "build/ghc-libdir")) :: IO (Either IOException Text)
-  pure (Home h (fromMaybe (either (const "") (T.unpack . T.strip) g) l))
+  pure (Home h (fromMaybe (either (const "") (T.unpack . T.strip) g) l) time)
 
 outOf :: Mode -> Config -> FilePath
 outOf m c = c.cache </> (if m == Dev then "dev" else "release")
@@ -85,10 +87,9 @@ build h mode app job run
                       , handlers = Map.fromList [ ((m.name, f.name), length f.paramTypes) | m <- app.modules, f <- m.funs, "Handler" `isPrefixOf` f.result ] }
           sources = [ (job.srcDir </> modPath m.name, m.generated ++ "-- " ++ stamp ++ "\n") | m <- app.modules ]
           stamp = hashOf (toolVersion ++ show (Map.toList info.comps, info.rpcs, info.handlers))
-      self <- getExecutablePath >>= getModificationTime
       old <- listAll job.srcDir
       forM_ (filter (`notElem` map fst sources) old) $ \f -> unless (takeFileName f == "Main.hs") $ removeFile f
-      changed <- forM sources $ \(f, s) -> writeIfNew f (s ++ "-- " ++ show self ++ "\n")
+      changed <- forM sources $ \(f, s) -> writeIfNew f (s ++ "-- " ++ show h.made ++ "\n")
       _ <- writeIfNew (job.srcDir </> "Main.hs") (mainModule app)
       createDirectoryIfMissing True out
       mainC <- compileMain h out
@@ -97,7 +98,8 @@ build h mode app job run
         Nothing -> do
           (ok, ms) <- run job { targets = [job.srcDir </> "Main.hs"] ++ map fst sources, jobInfo = Just info }
           let errs = withoutEchoes [ Err (relTo job.srcDir m.msgFile) m.msgLine m.msgCol "HASKELL" (elsewhere app (relTo job.srcDir m.msgFile) m.msgText) | m <- plainMessages (filter (.msgError) ms) ]
-          if not ok || not (null errs) then pure (Built (map coded errs) Nothing JNull) else do
+              silent = [ Err "" 1 1 "HASKELL" (unlines ("GHC stopped without a mistake that it names." : map (.msgText) ms)) | not ok, null errs ]
+          if not ok || not (null errs) then pure (Built (map coded errs ++ silent) Nothing JNull) else do
             parts <- forM app.modules (\m -> (,) m <$> readParts job.jsDir m.name)
             names <- runtimeNames h.dir
             let (js, jsErrs) = browserCode names parts
