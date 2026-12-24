@@ -166,8 +166,6 @@ browserCode names mods = (Map.fromList [ (c, js) | (c, Right js) <- all' ], conc
     component c ps =
       let start = [ (r, m, at, []) | (m, p) <- ps, (r, at) <- p.partRefs ]
           (needed, errs) = reach Map.empty [] start
-          m0 = maybe "" ((.rel) . fst) (listToMaybe ps)
-          _ = m0
           code = concat
             [ "(function(){\"use strict\";var H=__lynh;\n", concat [ "var " ++ k ++ "=" ++ (snd (defs Map.! k)).defCode ++ ";\n" | k <- needed ]
             , "__lyn.register(" ++ jsString c ++ ",{nav:true"
@@ -184,9 +182,8 @@ browserCode names mods = (Map.fromList [ (c, js) | (c, Right js) <- all' ], conc
     reach seen errs ((r, m, at, via) : q)
       | r `Map.member` seen || r `Set.member` names = reach seen errs q
       | isRuntime r || r `Map.notMember` defs = reach (if isRuntime r then seen else seen) (missing r m at via : errs) q
-      | otherwise = let (m2, d) = defs Map.! r
+      | otherwise = let (_, d) = defs Map.! r
                         next = [ (r2, if null via then m else m, if null via then at else at, via ++ [r]) | (r2, _) <- d.defRefs ]
-                        _ = m2
                     in reach (Map.insert r () seen) errs (next ++ q)
     missing r m (l, c) via =
       let name = plainName r

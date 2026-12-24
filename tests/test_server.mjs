@@ -29,7 +29,7 @@ crash how = case how of
   "error" -> error "a secret detail"
   "head" -> pure (head [])
   "div" -> pure (1 \`div\` 0)
-  "loop" -> let go n = if n < 0 then n else go (abs (n + 1)) in pure (go (0 :: Int) `mod` 5)
+  "loop" -> let go n = if n < 0 then n else go (abs (n + 1)) in pure (go (0 :: Int))
   "library" -> pure (length (cycle [1 :: Int]))
   "memory" -> pure (sum (reverse [1 .. 2000000000]))
   "wait" -> liftIO (threadDelay 60000000) >> pure 1
