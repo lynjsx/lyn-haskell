@@ -23,6 +23,7 @@ data Html
   | HRun !Text !Bool !Bool (Server Html) -- ^ a component: its name, whether somebody may not see it, whether it has state, and what it does
   | HOuter Html                      -- ^ what a component got between its tags: it belongs to the one that wrote it
   | HAct (Server Html)
+  | HKey AttrValue Html              -- ^ a component in a list, with its key
 
 -- | What runs on the server: pages, components, server functions. 'liftIO' does any 'IO' in it.
 newtype Server a = Server { runServer :: Frame -> IO a }

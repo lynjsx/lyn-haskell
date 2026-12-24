@@ -208,6 +208,10 @@ movingName env n = n `elemNameSet` env.states || maybe False moving (letOf env n
 moves :: Data a => Env -> a -> Bool
 moves env e = let us = used e in any (movingName env) us || any (is "on") us
 
+-- | Does state decide which way it goes, also in a guard?
+movesCase :: Env -> E -> MatchGroup GhcRn E -> Bool
+movesCase env s mg = moves env s || any (\(L _ m) -> any (\(L _ (GRHS _ g _)) -> moves (addLets (grhssLocalBinds (m_grhss m)) env) g) (grhssGRHSs (m_grhss m))) (unLoc (mg_alts mg))
+
 -- ------------------------------------------------------------------------------------------------ a component
 
 componentF :: Env -> String -> Bool -> HsBind GhcRn -> TcM (HsBind GhcRn)
@@ -246,7 +250,7 @@ tailE env e@(L l x) = case x of
     | any (\(L _ (GRHS _ g _)) -> moves env g) gs -> decided
     | otherwise -> L l . HsMultiIf t <$> forM gs (grhs tailE env)
   HsCase t s mg
-    | moves env s -> decided
+    | movesCase env s mg -> decided
     | otherwise -> do { s' <- serverE env s; L l . HsCase t s' <$> alts tailE env mg }
   _ -> serverE env e
   where
@@ -314,7 +318,9 @@ stmts env (L l s : rest) = case s of
       (h, as) = spine e
       stateful
         | isL ["state"] h, [a] <- as = Just (build "stateAt" [str le (occ n)] [a])
-        | isL ["context"] h, [k, a] <- as = Just (build "contextAt" [str le (occ n)] [k, a])
+        | isL ["context"] h, [k, a] <- as = Just $ do
+            unless (isText k) $ bad (getLocA k) "STATE" "The name of a context is written as a text here: cart <- context \"cart\" []"
+            build "contextAt" [str le (occ n)] [k, a]
         | isL ["live"] h, [k, a] <- as = Just (build "liveAt" [str le (occ n)] [k, a])
         | isL ["liveFrom"] h, [k, a] <- as = Just $ case spine a of
             (L _ (HsVar _ (L _ fnm)), args) | Set.member (modOf fnm, occ fnm) env.info.rpcs -> do
@@ -324,6 +330,7 @@ stmts env (L l s : rest) = case s of
               bad (getLocA a) "LIVE" "liveFrom needs a function with -- @Rpc, since the browser asks it again"
               pure e
         | otherwise = Nothing
+      isText k = case strip k of { L _ (HsOverLit _ OverLit { ol_val = HsIsString {} }) -> True; L _ (HsLit _ HsString {}) -> True; _ -> False }
       build o pre post = do
         f <- fnE env le o
         app f . (pre ++) <$> mapM (serverE env) post
@@ -360,7 +367,7 @@ serverE env = walk one
 
 -- | Is it surely Html?
 isMarkupE :: E -> Bool
-isMarkupE e = let (h, as) = spine e in isL ["el", "embed", "many"] h && not (null as)
+isMarkupE e = let (h, as) = spine e in isL ["el", "embed", "many", "withKey"] h && not (null as)
 
 isEmpty' :: E -> Bool
 isEmpty' = isBase ["mempty"]
@@ -372,7 +379,7 @@ markup env e@(L l x) = case x of
   XExpr (ExpandedThingRn o a) -> do { L _ a' <- markup env (L l a); pure (L l (XExpr (ExpandedThingRn o a'))) }
   HsIf t c a b | not (moves env c) -> L l <$> (HsIf t <$> serverE env c <*> markup env a <*> markup env b)
   HsMultiIf t gs | not (any (\(L _ (GRHS _ g _)) -> moves env g) gs) -> L l . HsMultiIf t <$> forM gs (grhs markup env)
-  HsCase t s mg | not (moves env s) -> do { s' <- serverE env s; L l . HsCase t s' <$> alts markup env mg }
+  HsCase t s mg | not (movesCase env s mg) -> do { s' <- serverE env s; L l . HsCase t s' <$> alts markup env mg }
   HsLet t bs a -> do { bs' <- letsE env bs; L l . HsLet t bs' <$> markup (addLets bs env) a }
   HsApp {} | (h, as) <- spine e -> case as of
     [n, tag, attrs, kids] | isL ["el"] h -> do
@@ -380,6 +387,7 @@ markup env e@(L l x) = case x of
       kids' <- each (markup env) kids
       pure (L l (HsPar noExtField (app h [n, tag, attrs', kids'])))
     [kids] | isL ["many"] h -> L l . HsPar noExtField . app h . (: []) <$> each (markup env) kids
+    [k, a] | isL ["withKey"] h -> do { k' <- serverE env k; a' <- markup env a; pure (L l (HsPar noExtField (app h [k', a']))) }
     [a] | isL ["txt"] h -> pure e
         | isL ["hole"] h -> hole h a
         | isL ["embed"] h, (c, args) <- spine a ->
@@ -401,7 +409,7 @@ markup env e@(L l x) = case x of
     descends a = case strip a of
       L _ (HsIf _ c p q) -> not (moves env c) && any htmlish [p, q]
       L _ (HsMultiIf _ gs) -> not (any (\(L _ (GRHS _ g _)) -> moves env g) gs) && any (\(L _ (GRHS _ _ b)) -> htmlish b) gs
-      L _ (HsCase _ s mg) -> not (moves env s) && any (\(L _ m) -> any (\(L _ (GRHS _ _ b)) -> htmlish b) (grhssGRHSs (m_grhss m))) (unLoc (mg_alts mg))
+      L _ (HsCase _ s mg) -> not (movesCase env s mg) && any (\(L _ m) -> any (\(L _ (GRHS _ _ b)) -> htmlish b) (grhssGRHSs (m_grhss m))) (unLoc (mg_alts mg))
       L _ (HsLet _ _ b) -> htmlish b
       a' -> isMarkupE a'
     htmlish a = isMarkupE a || descends a

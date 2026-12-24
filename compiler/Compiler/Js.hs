@@ -516,6 +516,8 @@ collect ctx env around comp = go around comp
                  ("L$block", [d, n, x]) -> (: []) <$> part bs c "block" (num n) "" d x
                  ("L$bound", [d, n, a, x]) -> (: []) <$> part bs c "bound" (num n) (fromMaybe "?" (lit a)) d x
                  ("L$onAt", [d, n, a, x]) -> (: []) <$> part bs c "on" (num n) (fromMaybe "?" (lit a)) d x
+                 ("L$contextAt", [_, n, a, _]) -> pure [Part c "context" (fromMaybe "?" (stringLit n) ++ "\t" ++ fromMaybe "?" (lit a)) 0 "" []]
+                 (w, _ : _) | w `elem` ["L$liveAt", "L$liveFromAt"] -> pure [Part c "live" "" 0 "" []]
                  _ -> concat <$> mapM (go bs c) as
              | (f, as) <- call e -> concat <$> mapM (go bs c) (f : as)
       _ -> pure []
@@ -527,11 +529,19 @@ collect ctx env around comp = go around comp
       _ -> case unwrap n of { Lit (LitNumber _ i) -> fromInteger i; _ -> 0 }
     part bs c kind n nm d x = do
       p0 <- get
-      let whole = needed bs (mkCoreTup' d x)
+      let whole = needed bs (d : travels x)
           (code, s) = runState (closureJs whole kind d x) p0 { refs = Map.empty }
       put s { refs = refs p0 }
       pure (Part c kind nm n code (Map.toList (refs s)))
-    mkCoreTup' a b = [a, b]
+    -- what goes to the browser: not the values, which the server works out and which may be secrets that stay there
+    travels x = case call x of
+      (Var v, as) -> case (keyOf ctx v, as) of
+        ("L$capState", [d, _, _, r]) -> d : travels r
+        ("L$cap", [d, _, _, r]) -> d : travels r
+        ("L$capIf", [d, _, _, _, r]) -> d : travels r
+        ("L$dyn", [f]) -> [f]
+        _ -> [x]
+      _ -> [x]
     needed bs es = pick bs (unionVarSets (map exprFreeVars es))
       where pick [] _ = []
             pick (b : r) fv | any (`elemVarSet` fv) (bindersOf b) = b : pick r (unionVarSets (fv : map exprFreeVars (rhssOfBind b)))
@@ -541,7 +551,7 @@ collect ctx env around comp = go around comp
       v <- peel env' [] x
       dj <- arg ctx env' d
       conv <- case kind of
-        "block" -> do { t <- toOf env' "L$toHtml" dj; pure ("H.html(H.a1(" ++ t ++ "," ++ v ++ "))") }
+        "block" -> do { t <- toOf env' "L$toHtml" dj; pure ("H.html(H.a1(" ++ t ++ "," ++ v ++ "),$s)") }
         "bound" -> do { t <- toOf env' "L$toAttr" dj; pure ("H.attr(H.a1(" ++ t ++ "," ++ v ++ "))") }
         _ -> do { t <- toOf env' "L$toHandler" dj; pure ("H.event(H.a2(" ++ t ++ "," ++ v ++ ",$e))") }
       pure (pre ++ "return " ++ conv ++ ";")

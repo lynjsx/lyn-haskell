@@ -183,9 +183,11 @@ html :: Ctx -> Html -> IO Builder
 html c = \case
   HNone -> pure mempty
   HText t -> pure (B.fromText (escape t))
-  HRaw t -> pure (B.fromText t)
+  HRaw t | c.inBlock -> pure ("<lyn-html style=\"display:contents\" data-pe-html=\"\">" <> B.fromText t <> "</lyn-html>") -- as the browser draws it
+         | otherwise -> pure (B.fromText t)
   HMany hs -> mconcat <$> mapM (html c) hs
   HAct act -> runServer act c.frame >>= html c
+  HKey _ h -> html c h
   HOuter h -> html (maybe c (\o -> o { chosen = c.chosen }) c.around) h
   HBlock n d
     | c.inBlock -> html c (dynValue d)
@@ -271,4 +273,4 @@ pieces c n tag attrs kids = do
 
 plainText :: [Html] -> Text
 plainText = T.concat . map go
-  where go = \case { HText t -> t; HMany hs -> plainText hs; HBlock _ d -> go (dynValue d); HOuter h -> go h; HEl _ _ _ ks -> plainText ks; _ -> "" }
+  where go = \case { HText t -> t; HMany hs -> plainText hs; HBlock _ d -> go (dynValue d); HOuter h -> go h; HKey _ h -> go h; HEl _ _ _ ks -> plainText ks; _ -> "" }

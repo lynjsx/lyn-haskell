@@ -318,7 +318,9 @@ analyse cfg srcs = App cfg mods (sortOn (\e -> (e.file, e.line, e.col)) allErrs)
         Left (Problem t.tagPos "COMPONENT" ("<" ++ t.tagName ++ "> is in " ++ a ++ " and in " ++ b ++ ". Give one of them another name"))
       Just l -> let (m, _, f, _) = fromMaybe (head l) (find (\(m', _, _, _) -> m' == me) l)
                     fnName = if m == me then f.name else m ++ "." ++ f.name
-                in (\as -> "(Lyn_.embed (" ++ unwords (fnName : as) ++ "))") <$> arguments m me t f
+                in (\as -> keyOf t ("(Lyn_.embed (" ++ unwords (fnName : as) ++ "))")) <$> arguments m me t f
+
+    keyOf t h = maybe h (\(_, _, e) -> "(Lyn_.withKey (" ++ e ++ ") " ++ h ++ ")") (find (\(k, _, _) -> k == "key") t.given)
 
     arguments m me t f
       | [ty] <- f.paramTypes, Just d <- find (\d -> d.name == ty && not (null d.fields)) allData, all (`notElem` f.params) [k | (k, _, _) <- t.given], ty /= "Html" =

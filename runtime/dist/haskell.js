@@ -236,7 +236,9 @@
   function encode(d, v) { return toJs(a1(e(d).toWire, v)); }
   function State(at, name, wire) { this.at = at; this.name = name; this.wire = wire; }
   function read(st) { st = e(st); return decode(st.wire, st.at[st.name]); }
-  function write(st, v) { st.at[st.name] = encode(st.wire, v); return UNIT; }
+  /* a part is drawn from the plain state; a handler in it writes to the one that the page follows */
+  var followed = new WeakMap(), drawn = null;
+  function write(st, v) { (followed.get(st.at) || st.at)[st.name] = encode(st.wire, v); return UNIT; }
   H.state = function (at, name, wire) { return new State(at, name, wire); };
   H.prop = function (p, k, wire) { return t(function () { return decode(wire, p[k]); }); };
   H.L$readState = function (st) { return read(st); };
@@ -258,6 +260,11 @@
     return function (fr) { return act(function () { fr = e(fr); var k = str(name); if (!(k in fr.s)) fr.s[k] = encode(d, v); return new State(fr.s, k, d); }); };
   };
 
+  /* one value for the page, also in a component that the browser draws */
+  H.L$contextAt = function (d, name, key, v) {
+    return function (fr) { return act(function () { fr = e(fr); var k = str(name); if (!(k in fr.s)) fr.s[k] = encode(d, v); if (fr.tpl) (fr.tpl.context = fr.tpl.context || {})[k] = e(key); return new State(fr.s, k, d); }); };
+  };
+
   /* Html: HNone HText HRaw HMany HEl HBlock HRun HOuter HAct */
   var frame = { s: {} }, tpls = Object.create(null);
   function html(h) {
@@ -271,6 +278,10 @@
       case 5: return html(e(h.a[1]).a[1]);
       case 6: return component(e(h.a[0]), e(h.a[2]), h.a[3]);
       case 7: return html(h.a[0]);
+      case 9: /* a component in a list, with its key */
+        var one = html(h.a[1]), key = attr(h.a[0]);
+        if (one && typeof one === "object" && !Array.isArray(one) && "key" in one) one.key = key;
+        return one;
       default: return html(server(h.a[0], frame));
     }
   }
@@ -283,7 +294,7 @@
       if (x.t === 0) p[e(x.a[0])] = attr(x.a[1]);
       else if (x.t === 1) p.key = attr(x.a[0]);
       else if (x.t === 2) p[e(x.a[1])] = attr(e(x.a[2]).a[1]);
-      else { var f = e(x.a[2]).a[1], ev = e(x.a[1]); p["on" + ev.charAt(0).toUpperCase() + ev.slice(1)] = function (st, props, event) { return run(a1(f, event)); }; }
+      else { var f = e(x.a[2]).a[1], ev = e(x.a[1]), of = drawn; p["on" + ev.charAt(0).toUpperCase() + ev.slice(1)] = function (st, props, event) { if (of && st) followed.set(of, st); return run(a1(f, event)); }; }
     });
     return g.__pe.h.apply(null, [tag, p].concat(kids.map(html)));
   }
@@ -291,12 +302,12 @@
     if (!stateful) return html(server(body, frame));
     var tpl = tpls[name] || (tpls[name] = {
       name: name,
-      init: function (at) { var fr = { s: {} }; server(at.body, fr); return fr.s; },
-      render: function (st, at) { return html(server(at.body, { s: st })); }
+      init: function (at) { var fr = { s: {}, tpl: tpls[name] }; server(at.body, fr); return fr.s; },
+      render: function (st, at) { var was = drawn; drawn = null; try { return html(server(at.body, { s: st })); } finally { drawn = was; } }
     });
     return g.__pe.c(tpl, { body: body });
   }
-  H.html = html;
+  H.html = function (h, state) { drawn = state; try { return html(h); } finally { drawn = null; } };
   H.attr = attr;
   H.event = function (m) { return run(m); };
 
@@ -344,6 +355,7 @@
   H.B$$fApplicativeFUN = t(function () { return H.B$$fApplicativeFun; });
   H.B$$fMonadFUN = t(function () { return H.B$$fMonadFun; });
   H.B$getSum = H.B$getProduct = H.B$getAll = H.B$getAny = H.B$getFirst = H.B$getLast = H.B$getMax = H.B$getMin = H.B$getDown = H.B$getDual = H.B$appEndo = H.B$getConst = H.B$runIdentity = function (x) { return e(x); };
+  H.L$withKey = function (d, k, h) { return c(9, [t(function () { return a1(d, k); }), h]); };
   H.L$many = function (l) { return c(3, [l]); };
 
   /* read: what stands in a field, as readMaybe understands it */
@@ -1776,7 +1788,7 @@
   H.L$onAt = (dToHandler$0,n$1,name$2,d$3)=>{return H.c(3,[H.e(n$1),H.e(name$2),H.t(()=>(()=>{const wild$4=H.e(d$3);const dynProps$5=wild$4.a[0];return H.c(0,[dynProps$5,H.t(()=>H.a1(dToHandler$0,H.t(()=>H.a1(H.L$dynValue,d$3))))]);})())]);};
   H.L$onlyInMarkup = H.t(()=>(()=>{const dIP$0=null;return (what$1)=>H.a2(H.B$error,null,H.t(()=>H.a2(H.B$$2b_$2b_,what$1,H.s(" is used where the compiler of Lyn doesn't see it: it belongs into a component of a .lynh file"))));})());
   H.L$outer = (ds$0)=>H.c(7,[ds$0]);
-  H.L$plainText = H.t(()=>H.a2(H.B$$,H.T$concat,H.t(()=>H.a1(H.B$map,H.t(()=>(()=>{const go$0=(p1_1)=>{for(;;){const ds$2=p1_1;const wild$3=H.e(ds$2);if(wild$3.t===1){const t$4=wild$3.a[0];return t$4;}if(wild$3.t===3){const hs$5=wild$3.a[0];return H.a1(H.L$plainText,hs$5);}if(wild$3.t===4){const ks$9=wild$3.a[3];return H.a1(H.L$plainText,ks$9);}if(wild$3.t===5){const d$11=wild$3.a[1];const q12_1=H.t(()=>H.a1(H.L$dynValue,d$11));p1_1=q12_1;continue;}if(wild$3.t===7){const h$13=wild$3.a[0];const q14_1=h$13;p1_1=q14_1;continue;}return "";}};return go$0;})())))));
+  H.L$plainText = H.t(()=>H.a2(H.B$$,H.T$concat,H.t(()=>H.a1(H.B$map,H.t(()=>(()=>{const go$0=(p1_1)=>{for(;;){const ds$2=p1_1;const wild$3=H.e(ds$2);if(wild$3.t===1){const t$4=wild$3.a[0];return t$4;}if(wild$3.t===3){const hs$5=wild$3.a[0];return H.a1(H.L$plainText,hs$5);}if(wild$3.t===4){const ks$9=wild$3.a[3];return H.a1(H.L$plainText,ks$9);}if(wild$3.t===5){const d$11=wild$3.a[1];const q12_1=H.t(()=>H.a1(H.L$dynValue,d$11));p1_1=q12_1;continue;}if(wild$3.t===7){const h$13=wild$3.a[0];const q14_1=h$13;p1_1=q14_1;continue;}if(wild$3.t===9){const h$16=wild$3.a[1];const q17_1=h$16;p1_1=q17_1;continue;}return "";}};return go$0;})())))));
   H.L$readText = (dRead$0)=>H.a2(H.B$$,H.t(()=>H.a1(H.B$readMaybe,dRead$0)),H.T$unpack);
   H.L$renderAttr = (name$0,v$1)=>{const put$3=(eta$2)=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," ",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,name$0,H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"=\"",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,H.t(()=>H.a1(H.L$escape,eta$2)),"\"")))))));const lower$4=H.t(()=>H.a1(H.T$toLower,name$0));if(H.e(H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,lower$4,H.c(1,["disabled",H.c(1,["checked",H.c(1,["selected",H.c(1,["readonly",H.c(1,["required",H.c(1,["multiple",H.c(1,["hidden",H.c(1,["open",H.c(1,["autofocus",H.c(1,["novalidate",H.n(0)])])])])])])])])])])]))){if(H.e((()=>{const wild$5=H.e(v$1);if(wild$5.t===0){const t$6=wild$5.a[0];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.T$$fEqText).$2f_$3d_,t$6,H.t(()=>""))),H.t(()=>H.a2(H.e(H.T$$fEqText).$2f_$3d_,t$6,"0")));}if(wild$5.t===1){const b$7=wild$5.a[0];return b$7;}return false;})())){return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," ",name$0);}return "";}if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.T$isPrefixOf,"on",lower$4)),H.t(()=>H.a2(H.e(H.T$$fEqText).$3d_$3d_,lower$4,"srcdoc"))))){return "";}const fail$14=(ds$8)=>{const wild$9=H.e(v$1);if(wild$9.t===0){const ds$10=wild$9.a[0];const fail$12=(ds$11)=>{if(H.e(H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,lower$4,H.c(1,["href",H.c(1,["xlink:href",H.c(1,["src",H.c(1,["action",H.c(1,["formaction",H.c(1,["poster",H.c(1,["cite",H.c(1,["srcset",H.c(1,["data",H.c(1,["ping",H.n(0)])])])])])])])])])])]))){return H.a1(put$3,H.t(()=>H.a2(H.L$safeUrl,lower$4,ds$10)));}return H.a1(put$3,ds$10);};if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$10,H.t(()=>"")))){if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,lower$4,"class"))){return "";}return H.a1(fail$12,H.n(0));}return H.a1(fail$12,H.n(0));}if(wild$9.t===1){const ds$13=wild$9.a[0];if(H.e(ds$13)){if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,lower$4,"value"))){return H.a1(put$3,"1");}return H.a1(put$3,H.t(()=>""));}return "";}return "";};const wild$15=H.e(v$1);if(wild$15.t===1){const b$16=wild$15.a[0];if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,lower$4,H.c(1,["draggable",H.c(1,["spellcheck",H.c(1,["contenteditable",H.n(0)])])])])),H.t(()=>H.a2(H.T$isPrefixOf,"aria-",lower$4))))){return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," ",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,name$0,H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"=\"",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,H.t(()=>(H.e(b$16)?"true":"false")),"\"")))))));}return H.a1(fail$14,H.n(0));}return H.a1(fail$14,H.n(0));};
   H.L$require = (ok$0,s$1,m$2)=>H.a(H.B$unless,[H.L$$fApplicativeServer,ok$0,H.t(()=>H.a2(H.L$fail$q,s$1,m$2))]);

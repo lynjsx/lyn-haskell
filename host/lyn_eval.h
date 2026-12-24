@@ -93,6 +93,7 @@ struct LynReqCtx {
     int         island_seq;
     char        island_pre[16]; /* before the number: ids of two pages never meet, a layout stays while the page changes */
     bool        needs_lyn;
+    bool        needs_components; /* a part that the browser draws has components with state */
     bool        needs_blocks;
     bool        needs_context;
     bool        needs_server;

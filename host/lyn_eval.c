@@ -548,6 +548,7 @@ char *lyn_render_document(LynReqCtx *rc, const char *body_html) {
     if (rc->needs_lyn || rc->dev || spa) script_tag(rc, &b, "lyn.js");
     /* with "spa" the next page comes without its files, so here are all of them */
     if (rc->needs_blocks || spa)  script_tag(rc, &b, "blocks.js");
+    if (rc->needs_components || spa) script_tag(rc, &b, "components.js");
     if (rc->needs_context || spa) script_tag(rc, &b, "context.js");
     if (rc->needs_server || spa)  script_tag(rc, &b, "server.js");
     if (rc->needs_live || spa)    script_tag(rc, &b, "live.js");

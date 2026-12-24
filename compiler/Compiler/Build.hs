@@ -171,11 +171,12 @@ browserCode names mods = (Map.fromList [ (c, js) | (c, Right js) <- all' ], conc
           code = concat
             [ "(function(){\"use strict\";var H=__lynh;\n", concat [ "var " ++ k ++ "=" ++ (snd (defs Map.! k)).defCode ++ ";\n" | k <- needed ]
             , "__lyn.register(" ++ jsString c ++ ",{nav:true"
+            , list' ",\ncontext:{" "}" [ jsString v ++ ":" ++ jsString (drop 1 k) | (_, p) <- ps, p.partKind == "context", (v, k) <- [break (== '\t') p.partName] ]
             , list' ",\nattrs:[" "]" [ "{el:" ++ show p.partNumber ++ ",attr:" ++ jsString p.partName ++ ",fn:function($s,$p){" ++ p.partCode ++ "}}" | (_, p) <- ps, p.partKind == "bound" ]
             , list' ",\nevents:[" "]" [ "{el:" ++ show p.partNumber ++ ",event:" ++ jsString p.partName ++ ",fn:function($s,$p,$e){" ++ p.partCode ++ "}}" | (_, p) <- ps, p.partKind == "on" ]
             , list' ",\nblocks:{" "}" [ "\"" ++ show p.partNumber ++ "\":function($s,$p){" ++ p.partCode ++ "}" | (_, p) <- ps, p.partKind == "block" ]
             , "});\n})();\n" ]
-          uses = Set.fromList ([ "blocks" | (_, p) <- ps, p.partKind == "block" ] ++ [ "server" | "L$callAs" `isInfixOf` code ])
+          uses = Set.fromList ([ "blocks" | (_, p) <- ps, p.partKind == "block" ] ++ [ "server" | "L$callAs" `isInfixOf` code ] ++ [ "components" | "L$component" `isInfixOf` code ] ++ [ "context" | "L$contextAt" `isInfixOf` code ] ++ [ k | (_, p) <- ps, k <- ["context", "live"], p.partKind == k ])
       in if null errs then Right (code, uses) else Left (nub errs)
     list' a b xs = if null xs then "" else a ++ intercalate ",\n" xs ++ b
     -- everything it needs, and what isn't in the browser: the place is where the component's file names it
@@ -233,7 +234,7 @@ manifestOf mode app js = JObject
     annsOf f = obj [ (T.pack a.name, obj (("_args", JList a.args) : [ (T.pack k, v) | (k, v) <- a.named ])) | a <- f.anns ]
     component m f = obj (common m f ++ case Map.lookup (qualified m f) js of
       Nothing -> [("is_reactive", JBool False), ("js", str ""), ("needs_blocks", JBool False), ("needs_context", JBool False), ("needs_server", JBool False), ("needs_live", JBool False)]
-      Just (code, uses) -> [("is_reactive", JBool True), ("js", str code), ("needs_blocks", JBool ("blocks" `Set.member` uses)), ("needs_context", JBool False), ("needs_server", JBool ("server" `Set.member` uses)), ("needs_live", JBool False)])
+      Just (code, uses) -> [("is_reactive", JBool True), ("js", str code), ("needs_blocks", JBool ("blocks" `Set.member` uses)), ("needs_components", JBool ("components" `Set.member` uses)), ("needs_context", JBool ("context" `Set.member` uses)), ("needs_server", JBool ("server" `Set.member` uses)), ("needs_live", JBool ("live" `Set.member` uses))])
     function m f = obj (common m f ++ [("wire", str (qualified m f)), ("browser", JBool (isRpc f)), ("signature", str (f.name ++ maybe "" (" :: " ++) f.typeText)), ("params", params f), ("takesAll", JBool False)
                                       , ("callers", JList [ str c | (c, (code, _)) <- Map.toList js, show (qualified m f) `isInfixOf` code ])])
     params f = JList [ obj ([("name", str (if null n then "value " ++ show i else n)), ("type", str (typeOf t)), ("optional", JBool ("Maybe " `isPrefixOf` t))] ++ [("nullable", JBool True) | "Maybe " `isPrefixOf` t]) | (i, n, t) <- zip3 [1 :: Int ..] (f.params ++ repeat "") f.paramTypes ]

@@ -236,7 +236,9 @@
   function encode(d, v) { return toJs(a1(e(d).toWire, v)); }
   function State(at, name, wire) { this.at = at; this.name = name; this.wire = wire; }
   function read(st) { st = e(st); return decode(st.wire, st.at[st.name]); }
-  function write(st, v) { st.at[st.name] = encode(st.wire, v); return UNIT; }
+  /* a part is drawn from the plain state; a handler in it writes to the one that the page follows */
+  var followed = new WeakMap(), drawn = null;
+  function write(st, v) { (followed.get(st.at) || st.at)[st.name] = encode(st.wire, v); return UNIT; }
   H.state = function (at, name, wire) { return new State(at, name, wire); };
   H.prop = function (p, k, wire) { return t(function () { return decode(wire, p[k]); }); };
   H.L$readState = function (st) { return read(st); };
@@ -258,6 +260,11 @@
     return function (fr) { return act(function () { fr = e(fr); var k = str(name); if (!(k in fr.s)) fr.s[k] = encode(d, v); return new State(fr.s, k, d); }); };
   };
 
+  /* one value for the page, also in a component that the browser draws */
+  H.L$contextAt = function (d, name, key, v) {
+    return function (fr) { return act(function () { fr = e(fr); var k = str(name); if (!(k in fr.s)) fr.s[k] = encode(d, v); if (fr.tpl) (fr.tpl.context = fr.tpl.context || {})[k] = e(key); return new State(fr.s, k, d); }); };
+  };
+
   /* Html: HNone HText HRaw HMany HEl HBlock HRun HOuter HAct */
   var frame = { s: {} }, tpls = Object.create(null);
   function html(h) {
@@ -271,6 +278,10 @@
       case 5: return html(e(h.a[1]).a[1]);
       case 6: return component(e(h.a[0]), e(h.a[2]), h.a[3]);
       case 7: return html(h.a[0]);
+      case 9: /* a component in a list, with its key */
+        var one = html(h.a[1]), key = attr(h.a[0]);
+        if (one && typeof one === "object" && !Array.isArray(one) && "key" in one) one.key = key;
+        return one;
       default: return html(server(h.a[0], frame));
     }
   }
@@ -283,7 +294,7 @@
       if (x.t === 0) p[e(x.a[0])] = attr(x.a[1]);
       else if (x.t === 1) p.key = attr(x.a[0]);
       else if (x.t === 2) p[e(x.a[1])] = attr(e(x.a[2]).a[1]);
-      else { var f = e(x.a[2]).a[1], ev = e(x.a[1]); p["on" + ev.charAt(0).toUpperCase() + ev.slice(1)] = function (st, props, event) { return run(a1(f, event)); }; }
+      else { var f = e(x.a[2]).a[1], ev = e(x.a[1]), of = drawn; p["on" + ev.charAt(0).toUpperCase() + ev.slice(1)] = function (st, props, event) { if (of && st) followed.set(of, st); return run(a1(f, event)); }; }
     });
     return g.__pe.h.apply(null, [tag, p].concat(kids.map(html)));
   }
@@ -291,12 +302,12 @@
     if (!stateful) return html(server(body, frame));
     var tpl = tpls[name] || (tpls[name] = {
       name: name,
-      init: function (at) { var fr = { s: {} }; server(at.body, fr); return fr.s; },
-      render: function (st, at) { return html(server(at.body, { s: st })); }
+      init: function (at) { var fr = { s: {}, tpl: tpls[name] }; server(at.body, fr); return fr.s; },
+      render: function (st, at) { var was = drawn; drawn = null; try { return html(server(at.body, { s: st })); } finally { drawn = was; } }
     });
     return g.__pe.c(tpl, { body: body });
   }
-  H.html = html;
+  H.html = function (h, state) { drawn = state; try { return html(h); } finally { drawn = null; } };
   H.attr = attr;
   H.event = function (m) { return run(m); };
 
@@ -344,6 +355,7 @@
   H.B$$fApplicativeFUN = t(function () { return H.B$$fApplicativeFun; });
   H.B$$fMonadFUN = t(function () { return H.B$$fMonadFun; });
   H.B$getSum = H.B$getProduct = H.B$getAll = H.B$getAny = H.B$getFirst = H.B$getLast = H.B$getMax = H.B$getMin = H.B$getDown = H.B$getDual = H.B$appEndo = H.B$getConst = H.B$runIdentity = function (x) { return e(x); };
+  H.L$withKey = function (d, k, h) { return c(9, [t(function () { return a1(d, k); }), h]); };
   H.L$many = function (l) { return c(3, [l]); };
 
   /* read: what stands in a field, as readMaybe understands it */

@@ -98,6 +98,7 @@ static LynVal *island(LynReqCtx *rc, const char *name) {
     if (!info) return NULL;
     rc->needs_lyn = true;
     if (lyn_obj_get_bool(info, "needs_blocks", false))  rc->needs_blocks = true;
+    if (lyn_obj_get_bool(info, "needs_components", false)) rc->needs_components = true;
     if (lyn_obj_get_bool(info, "needs_context", false)) rc->needs_context = true;
     if (lyn_obj_get_bool(info, "needs_server", false))  rc->needs_server = true;
     if (lyn_obj_get_bool(info, "needs_live", false))    rc->needs_live = true;
