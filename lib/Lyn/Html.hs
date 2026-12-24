@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds, UndecidableInstances #-}
 -- | Markup as a value. What the compiler writes for <b class="x">{n}</b> are calls of 'el', 'attr' and 'hole'.
 module Lyn.Html
   ( Html (..), Attr (..), AttrValue (..), ToHtml (..), ToAttr (..), Dyn (..), Handler (..), Event (..), Server (..), Frame (..)
@@ -11,6 +12,7 @@ import Data.Int (Int64)
 import Data.String (IsString (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import GHC.TypeLits (ErrorMessage (..), TypeError)
 import Lyn.Json
 
 data Html
@@ -91,6 +93,10 @@ instance ToHtml Integer where toHtml = HText . T.pack . show
 instance ToHtml Double where toHtml = HText . showNumber
 instance ToHtml () where toHtml _ = HNone
 instance ToHtml a => ToHtml [a] where toHtml = listToHtml
+instance TypeError ('Text "True and False aren't shown in markup. Write what is shown: if ... then ... else ...") => ToHtml Bool where toHtml _ = HNone
+instance TypeError ('Text "State changes in the browser, when something happens there: in onClick={...}, onInput={...} or onMount={...}. This place only shows a value") => ToHtml (Handler a) where toHtml _ = HNone
+instance TypeError ('Text "This is a function that still waits for a value, and markup shows values") => ToHtml (a -> b) where toHtml _ = HNone
+instance TypeError ('Text "What the server does has no value yet: name <- ... on a line before the markup, and show name") => ToHtml (IO a) where toHtml _ = HNone
 instance ToHtml a => ToHtml (Maybe a) where toHtml = maybe HNone toHtml
 
 class ToAttr a where toAttr :: a -> AttrValue

@@ -134,7 +134,18 @@ plainMessages = nubBy (\a b -> msgFile a == msgFile b && msgLine a == msgLine b 
     tidy m = m { msgText = clean (msgText m) }
     clean t
       | Just r <- after "LYN:" t = r
-      | otherwise = intercalate "\n" (map (replaceAll "Lyn_." "") (keep (lines t)))
+      | otherwise = explain (dropBullet (unwrapped (intercalate "\n" (map (own . replaceAll "Lyn_." "") (keep (lines t))))))
+    dropBullet s = fromMaybe s (stripPrefix "• " (dropWhile isSpace s))
+    -- names that only the compiler writes, and the State around a value that reads as the value itself
+    unwrapped s = foldl' (\x n -> replaceAll ("\n    arising from a use of ‘" ++ n ++ "’") "" (replaceAll (" arising from a use of ‘" ++ n ++ "’") "" x)) s ["block", "bound", "hole", "attr", "on", "onAt", "cap", "capIf", "stateAt", "contextAt", "liveAt", "liveFromAt", "callAs", "wire", "param", "arg", "fn", "comp", "withKey", "keyed", "readState"]
+    own l | any (`isPrefixOf` dropWhile isSpace l) ["Expected:", "Actual:"] = replaceAll ": State " ": " l
+          | otherwise = l
+    explain s
+      | Just ty <- wanted "ToHtml" s = "Markup can't show " ++ ty ++ " as it is: show one of its fields, or tshow of it"
+      | Just ty <- wanted "ToAttr" s = "An attribute can't hold " ++ ty ++ ": give it a text, a number or a Bool"
+      | Just ty <- wanted "Wire" s = ty ++ " can't go between the server and the browser: that can numbers, texts, lists, Maybe, Map, tuples and data types made of these"
+      | otherwise = s
+    wanted c s = do { r <- stripPrefix ("No instance for ‘" ++ c ++ " ") s; let { t = takeWhile (/= '’') r }; if any (`elem` ["a0", "a", "b"]) (words t) then Nothing else Just (fromMaybe t (stripPrefix "(" t >>= \x -> if ")" `isSuffixOf` x then Just (init x) else Nothing)) }
     -- the lines about where in the expression, and the bindings around it, only repeat what stands in the file
     keep ls = let useful = takeWhile (not . noise) ls in if null useful then take 1 ls else useful
     noise l = let s = dropWhile (\c -> isSpace c || c == '•') l in any (`isPrefixOf` s) ["In the ", "In a ", "In an ", "Relevant bindings include", "Probable fix", "There are instances for"]
