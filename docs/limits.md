@@ -41,5 +41,6 @@ It is made with **GHC 9.10.3** and uses GHC as a library, so another version won
 - A recursion about ten thousand calls deep that isn't a loop overflows the browser's stack. The handler ends with an error; the page stays.
 - `readText` reads numbers and `Bool` only. `Data.Map` is slower than on the server with thousands of keys.
 - A `Double` is shown without `.0` in markup (`2`), and by `tshow` as Haskell does (`2.0`), on both sides.
+- `sin`, `cos`, `exp`, `log`, `**` and the like may differ in the last digit between the server and the browser: each takes them from its own system.
 - `Int` overflows as in Haskell, at 64 bits; `Integer` doesn't.
 - A component that has state of its own, and gets something between its tags that changes in the browser, is an error of the page.

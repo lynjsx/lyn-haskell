@@ -37,6 +37,13 @@ const EXPRESSIONS = [
   // choices
   'if n == 7 then "yes" else "no"', 'if | n > 100 -> "big" | n > 5 -> "middle" | otherwise -> "small"', 'case n of { 7 -> "seven"; _ -> "other" }', 'case text of { "Tea" -> "tea"; t | T.length t > 3 -> "long"; _ -> "?" }', 'case list of { [] -> "none"; [_] -> "one"; x : _ -> tshow x }', 'case (n, something) of { (7, Just m) | m > 1 -> tshow m; _ -> "-" }', 'case chars of { \'a\' : r -> r; _ -> "" }', 'case dec of { 2.5 -> "same"; _ -> "other" }', 'server', 'server <> " " <> tshow n', 'whole', 'whole * 2', 'doubled', 'if doubled > 10 then server else "x"',
 ];
+// JavaScript leaves the last digit of these to the browser, and C to the system: they are compared to 15 digits
+const NEARLY = new Set(show(['exp 1 :: Double', 'sin dec', 'atan2 dec 3', 'dec ** 3', 'logBase 2 8 :: Double']));
+const sameNumber = (got, want, what) => {
+  const [a, b] = [got, want].map(x => Number(/^<p>(-?\d+\.\d+)<\/p>$/.exec(x)?.[1] ?? NaN));
+  return Math.abs(a - b) <= 1e-15 * Math.abs(b) ? check(true, what) : same(got, want, what);
+};
+const sameRow = (got, want, what, e) => (NEARLY.has(e) ? sameNumber : same)(got, want, what);
 const MARKUP = [
   '<p>{n}{" "}{text}</p>', '<p title={text} class={if n == 7 then "on" else "off"}>x</p>', '<p hidden={n == 7}>x</p>', '<p hidden={n == 8}>x</p>', '<input type="text" value={text} disabled={n > 100} required />',
   '<input type="checkbox" checked={n == 7} />', '<a href={url}>bad</a>', '<a href={"/x?q=" <> tshow n}>ok</a>', '<img src={url} alt="" />', '<a href={dataurl}>d</a>', '<a href={tabbed}>d</a>',
@@ -234,14 +241,14 @@ const rows = () => [...EXPRESSIONS, ...MARKUP].map((_, i) => p.bare(p.find(`#r${
 // (the HTML as it came: the browser may have drawn a part again before one looks)
 const plain = new JSDOM((await ask(s, '/')).text.replace(/<!--[^]*?-->/g, '')).window.document;
 const drawn = [...EXPRESSIONS, ...MARKUP].map((_, i) => p.bare(plain.querySelector(`#r${i}`)));
-[...EXPRESSIONS, ...MARKUP].forEach((e, i) => same(rows()[i], drawn[i], `the page once it runs: ${e}`));
+[...EXPRESSIONS, ...MARKUP].forEach((e, i) => sameRow(rows()[i], drawn[i], `the page once it runs: ${e}`, e));
 same(p.errors, [], 'no errors in the browser');
 same(drawn.length, EXPRESSIONS.length + MARKUP.length, 'the server draws every row');
 await p.click('#toggle');
 same(rows().filter(x => x !== ''), [], 'the parts go away');
 await p.click('#toggle');
 const again = rows();
-[...EXPRESSIONS, ...MARKUP].forEach((e, i) => same(again[i], drawn[i], `the browser draws what the server drew: ${e}`));
+[...EXPRESSIONS, ...MARKUP].forEach((e, i) => sameRow(again[i], drawn[i], `the browser draws what the server drew: ${e}`, e));
 if (process.env.SHOW) [...EXPRESSIONS, ...MARKUP].forEach((e, i) => console.log(`${e.padEnd(60)} ${drawn[i]}`));
 const block = at => { const m = /rendering block (\d+) failed: ([^]*)/.exec(at); return m ? `${[...EXPRESSIONS, ...MARKUP][m[1] - 1]}: ${m[2].slice(0, 300)}` : at; };
 same(p.errors.map(block), [], 'no errors in the browser');
