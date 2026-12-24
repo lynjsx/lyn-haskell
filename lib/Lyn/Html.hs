@@ -20,7 +20,8 @@ data Html
   | HMany [Html]
   | HEl !Int !Text [Attr] [Html]     -- ^ its number in the component, for the browser
   | HBlock !Int (Dyn Html)           -- ^ a part that the browser draws again when state changes
-  | HRun !Text !Bool (Server Html)   -- ^ a component: its name, whether somebody may not see it, and what it does
+  | HRun !Text !Bool !Bool (Server Html) -- ^ a component: its name, whether somebody may not see it, whether it has state, and what it does
+  | HOuter Html                      -- ^ what a component got between its tags: it belongs to the one that wrote it
   | HAct (Server Html)
 
 -- | What runs on the server: pages, components, server functions. 'liftIO' does any 'IO' in it.
@@ -32,7 +33,7 @@ data Frame = Frame
   , frameState :: !(IORef [(Text, Json)])   -- the last one first
   , frameProps :: !(IORef [(Text, Json)])
   , frameLive :: !(IORef [(Text, Json)])
-  , frameLives :: !(IORef Bool)             -- something of it changes in the browser
+  , frameLives :: !(IORef Int)              -- how much of it changes in the browser
   }
 
 instance Functor Server where fmap f (Server g) = Server (fmap f . g)

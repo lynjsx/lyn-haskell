@@ -1,11 +1,10 @@
 -- | The compiled app: a table of its pages and functions, which the server calls by their names (host/lyn_hs.c).
-module Lyn.Run (App (..), Entry, Args, arg, param, comp, fn, answer, startApp, callApp) where
+module Lyn.Run (App (..), Entry, Args, arg, param, slot, comp, fn, answer, startApp, callApp) where
 
 import Control.Exception
 import Data.ByteString qualified as BS
 import Data.ByteString.Unsafe qualified as BS
 import Data.IORef
-import Data.List (sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -16,7 +15,6 @@ import Data.Text.Lazy qualified as TL
 import Data.Text.Lazy.Builder qualified as B
 import Foreign
 import Foreign.C
-import GHC.Stack (callStack, getCallStack)
 import Lyn.Host
 import Lyn.Html
 import Lyn.Json
@@ -46,16 +44,22 @@ param name a = case fromWire v of
   Left e -> throw (LynError 500 ("The page needs " <> name <> ", and its address has none: " <> e) [])
   where v = maybe JNull id (field name a)
 
+-- | The page, in the layout: the host has it as HTML already
+slot :: Args -> Html
+slot a = case field "children" a of
+  Just c | Just (JText t) <- field "\1html" c -> HRaw t
+  _ -> HNone
+
 comp :: (Args -> Component) -> Entry
 comp f a = JText . TL.toStrict . B.toLazyText <$> renderPage (f a)
 
-fn :: Wire b => (Args -> Server b) -> Entry
-fn f a = toWire <$> answer (f a)
+fn :: (Asks m, Wire b) => (Args -> m b) -> Entry
+fn f a = toWire <$> answer (asks (f a))
 
 answer :: Server a -> IO a
 answer s = do
   r <- newIORef []
-  l <- newIORef False
+  l <- newIORef 0
   runServer s (Frame "" r r r l)
 
 theApp :: IORef (Map (Text, Text) Entry)

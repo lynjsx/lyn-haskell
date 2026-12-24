@@ -224,8 +224,8 @@ static LynVal *answer(const char *op, const LynVal *a, bool *end) {
         return NULL;
     }
     if (IS("http.csv")) { Page_csv(S(a, 0), A(a, 1)); *end = true; return NULL; }
-    if (IS("page.title")) { Page_title(lyn_as_str(a, "")); return NULL; }
-    if (IS("page.stylesheet")) { Page_stylesheet(lyn_as_str(a, "")); return NULL; }
+    if (IS("page.title")) { Page_title(S(a, 0)); return NULL; }
+    if (IS("page.stylesheet")) { Page_stylesheet(S(a, 0)); return NULL; }
     if (IS("page.meta")) {
         LynBuf b; lynbuf_init(&b);
         lynbuf_puts(&b, "<meta name=\"");
@@ -390,7 +390,13 @@ LynVal *lyn_hs_fn(LynReqCtx *rc, const char *name, const LynVal *args) {
     free(a);
     return value_of(t);
 }
-LynVal *lyn_hs_endpoint(LynReqCtx *rc, const char *name) { return value_of(call(rc, "endpoint", name, "[]")); }
+LynVal *lyn_hs_endpoint(LynReqCtx *rc, const char *name) { /* the parts of the address are its parameters */
+    const LynVal *in_path = rc && rc->req ? lyn_obj_get(rc->req, "params") : NULL;
+    char *a = in_path && in_path->type == LYN_OBJ ? lyn_json_stringify(in_path) : lyn_strdup("{}");
+    LynVal *v = value_of(call(rc, "endpoint", name, a));
+    free(a);
+    return v;
+}
 LynVal *lyn_hs_job(LynReqCtx *rc, const char *name, const LynVal *payload, int64_t id, const char *lease) {
     LynVal *clean = no_markup(payload ? lyn_clone(payload) : lyn_null());
     char *a = lyn_json_stringify(clean);

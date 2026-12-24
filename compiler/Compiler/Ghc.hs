@@ -1,0 +1,145 @@
+{-# LANGUAGE FieldSelectors, OverloadedStrings #-}
+-- | GHC inside of lynh: compiles the generated modules with Lyn's own steps in between, and says what went wrong in the
+-- words and at the places of the .lynh files.
+module Compiler.Ghc (Job (..), Message (..), withGhc, compile, plainMessages) where
+
+import Compiler.Js
+import Compiler.Rename
+import Control.Exception (SomeException, displayException)
+import Control.Monad
+import Data.Char
+import Data.IORef
+import Data.List
+import Data.Maybe
+import GHC
+import GHC.Core.Opt.Pipeline.Types
+import GHC.Driver.Env
+import GHC.Driver.Make (ModIfaceCache, loadWithCache, newIfaceCache)
+import GHC.Driver.Monad (modifySession, reflectGhc, reifyGhc)
+import GHC.Driver.Plugins
+import GHC.Driver.Ppr (showSDocForUser)
+import GHC.Driver.Session
+import GHC.Plugins (CoreM, ModGuts (..), CoreBind, Bind (..), Expr (..), Alt (..), CoreExpr, liftIO, moduleUnit, stringToUnit, unitString, showSDocOneLine, defaultSDocContext, renderWithContext, SDoc, sdocLineLength, moduleNameString, moduleName)
+import GHC.Types.Error (MessageClass (..), Severity (..), mkUnknownDiagnostic)
+import GHC.Types.SourceError
+import GHC.Types.Tickish
+import GHC.Unit.Module.Graph (mkModuleGraph)
+import GHC.Utils.Logger
+import System.Directory
+import System.FilePath
+
+data Job = Job
+  { libdir, packageDb, outDir, srcDir, jsDir :: FilePath, optimise, link :: Bool, output :: FilePath, linkArgs :: [String], targets :: [FilePath], jobInfo :: Maybe Info, extra :: [String], threads :: Int }
+
+data Message = Message { msgError :: Bool, msgFile :: FilePath, msgLine, msgCol, msgEndLine, msgEndCol :: Int, msgText :: String } deriving (Show, Eq)
+
+-- | One GHC for many compiles: lynh dev keeps it, with everything it knows
+withGhc :: Job -> ((Job -> IO (Bool, [Message])) -> IO a) -> IO a
+withGhc job k = do
+  infoRef <- newIORef job
+  said <- newIORef []
+  cache <- newIfaceCache
+  runGhc (Just (libdir job)) $ do
+    setup job infoRef said
+    reifyGhc $ \s -> k $ \j -> do
+      writeIORef infoRef j
+      writeIORef said []
+      ok <- reflectGhc (compile1 cache j) s
+      l <- readIORef said
+      pure (ok, reverse l)
+
+compile :: Job -> IO (Bool, [Message])
+compile job = withGhc job (\run -> run job)
+
+setup :: Job -> IORef Job -> IORef [Message] -> Ghc ()
+setup job ref said = do
+  d0 <- getSessionDynFlags
+  logger <- getLogger
+  let opts = [ "-package-db", packageDb job, "-package", "text", "-package", "containers", "-i" ++ srcDir job, "-outputdir", outDir job
+             , "-g1", "-w", "-no-hs-main", "-threaded", "-fno-omit-yields", "-fdefer-diagnostics" ]
+             ++ (if isJust (jobInfo job) then ["-Werror=missing-fields", "-Werror=missing-methods", "-Werror=incomplete-record-updates"] else [])
+             ++ (if optimise job then ["-O1", "-split-sections"] else ["-O0"]) ++ [ "-X" ++ x | isJust (jobInfo job), x <- haskellExtensions ] ++ extra job
+  (d1, _, _) <- parseDynamicFlags logger d0 (map noLoc (delete "-split-sections" (delete "-fdefer-diagnostics" opts)))
+  setSessionDynFlags d1 { parMakeCount = Just (ParMakeThisMany (threads job)), ghcMode = CompManager }
+  pushLogHookM (const (hook said))
+  modifySession $ \e -> e { hsc_plugins = (hsc_plugins e) { staticPlugins = [StaticPlugin (PluginWithArgs (plugin ref) [])] } }
+
+haskellExtensions :: [String]
+haskellExtensions = ["GHC2021", "OverloadedStrings", "LambdaCase", "OverloadedRecordDot", "DuplicateRecordFields", "NamedFieldPuns", "RecordWildCards", "MultiWayIf", "DerivingStrategies", "DeriveAnyClass", "BlockArguments", "ExtendedDefaultRules", "UndecidableInstances", "FlexibleContexts", "NoMonomorphismRestriction"]
+
+compile1 :: ModIfaceCache -> Job -> Ghc Bool
+compile1 cache job = handleSourceError (\e -> printException e >> pure False) $ do
+  d <- getSessionDynFlags
+  let d' = d { ghcLink = if link job then LinkBinary else NoLink, outputFile_ = if link job then Just (output job) else Nothing
+             , ldInputs = [ if "-" `isPrefixOf` a then Option a else FileOption "" a | link job, a <- linkArgs job ] }
+  setSessionDynFlags d'
+  ts <- mapM (\t -> guessTarget t Nothing Nothing) (targets job)
+  setTargets ts
+  succeeded <$> loadWithCache (Just cache) mkUnknownDiagnostic LoadAllTargets
+
+hook :: IORef [Message] -> LogAction
+hook said _ cls sp doc = case cls of
+  MCDiagnostic sev _ _ | sev `elem` [SevError, SevWarning] -> put (sev == SevError)
+  MCFatal -> put True
+  _ -> pure ()
+  where
+    put e = do
+      let t = renderWithContext defaultSDocContext { sdocLineLength = 100 } doc
+          m = case sp of
+            RealSrcSpan r _ -> Message e (unpack (srcSpanFile r)) (srcSpanStartLine r) (srcSpanStartCol r) (srcSpanEndLine r) (srcSpanEndCol r) t
+            _ -> Message e "" 1 1 1 1 t
+      atomicModifyIORef' said (\l -> (m : l, ()))
+    unpack = filter (/= '"') . show
+
+plugin :: IORef Job -> Plugin
+plugin ref = defaultPlugin
+  { pluginRecompile = purePlugin
+  , renamedResultAction = \_ env g -> do
+      job <- liftIO (readIORef ref)
+      g' <- maybe pure (\i -> rename i (stringToUnit "lyn")) (jobInfo job) g
+      pure (env, g')
+  , installCoreToDos = \_ todo -> pure (CoreDoPluginPass "Lyn" (toJs ref) : todo) }
+
+toJs :: IORef Job -> ModGuts -> CoreM ModGuts
+toJs ref g = do
+  job <- liftIO (readIORef ref)
+  let m = moduleNameString (moduleName (mg_module g))
+  unless (m == "Main") $ liftIO $ do
+    let (ds, ps) = moduleJs (stringToUnit "lyn") g
+        f = jsDir job </> m ++ ".js-parts"
+    createDirectoryIfMissing True (jsDir job)
+    writeFile (f ++ ".new") (unlines (map show ds ++ ["--"] ++ map show ps))
+    renameFile (f ++ ".new") f
+  pure g { mg_binds = map unbind (mg_binds g) }
+  where
+    unbind = \case { NonRec b e -> NonRec b (untick e); Rec l -> Rec [ (b, untick e) | (b, e) <- l ] }
+    untick :: CoreExpr -> CoreExpr
+    untick e = case e of
+      Tick SourceNote {} x -> untick x
+      Tick t x -> Tick t (untick x)
+      App f a -> App (untick f) (untick a)
+      Lam b x -> Lam b (untick x)
+      Let b x -> Let (unbind b) (untick x)
+      Case s b t as -> Case (untick s) b t [ Alt c bs (untick x) | Alt c bs x <- as ]
+      Cast x c -> Cast (untick x) c
+      _ -> e
+
+-- ------------------------------------------------------------------------------------------------ in words for people
+
+-- | What GHC says, without what only the generated Haskell has
+plainMessages :: [Message] -> [Message]
+plainMessages = nubBy (\a b -> msgFile a == msgFile b && msgLine a == msgLine b && msgCol a == msgCol b) . map tidy . dropFollowing
+  where
+    dropFollowing l = l
+    tidy m = m { msgText = clean (msgText m) }
+    clean t
+      | Just r <- after "LYN:" t = r
+      | otherwise = intercalate "\n" (map (replaceAll "Lyn_." "") (keep (lines t)))
+    -- the lines about where in the expression, and the bindings around it, only repeat what stands in the file
+    keep ls = let useful = takeWhile (not . noise) ls in if null useful then take 1 ls else useful
+    noise l = let s = dropWhile (\c -> isSpace c || c == '•') l in any (`isPrefixOf` s) ["In the ", "In a ", "In an ", "Relevant bindings include", "Probable fix", "There are instances for"]
+    after p s = listToMaybe [ drop (length p) x | x <- tails s, p `isPrefixOf` x ]
+    replaceAll a b s = case s of
+      [] -> []
+      _ | a `isPrefixOf` s -> b ++ replaceAll a b (drop (length a) s)
+      c : r -> c : replaceAll a b r

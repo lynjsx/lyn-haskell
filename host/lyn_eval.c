@@ -277,6 +277,7 @@ static bool check_param_type(const LynVal *p, const LynVal *v) {
     if (strcmp(t, "float") == 0)  return v->type == LYN_INT || v->type == LYN_DOUBLE;
     if (strcmp(t, "string") == 0) return v->type == LYN_STR;
     if (strcmp(t, "bool") == 0)   return v->type == LYN_BOOL;
+    if (v->type == LYN_STR && lyn_as_str(v, "")[strspn(lyn_as_str(v, ""), "-0123456789")] == '\0') return *lyn_as_str(v, "") != '\0'; /* a number that JavaScript can't hold comes as text; Haskell reads it */
     if (v->type != LYN_INT) return false;
     int bits = (int)lyn_obj_get_int(p, "bits", 64);
     bool uns = lyn_obj_get_bool(p, "unsigned", false);

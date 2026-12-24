@@ -4,7 +4,7 @@ module Lyn.Server
   ( Component, Server, Handler, Html, Event, State (..)
   , state, context, live, liveFrom, readState
   , (=:), (+=), (-=), (%=), (<~), call
-  , fail', invalid, require, component
+  , fail', invalid, require, component, now, callAs, wire, outer, Asks (..)
   , renderPage
     -- * What the compiler writes
   , stateAt, contextAt, liveAt, liveFromAt, el, txt, hole, attr, sattr, keyed, on, embed, block, bound, onAt, dyn, cap, capIf, capState
@@ -67,8 +67,21 @@ _ %= _ = inBrowser
 (<~) :: State a -> Handler a -> Handler ()
 _ <~ _ = inBrowser
 -- | Calls a server function from a handler. The compiler writes it where the function stands with all its values.
-call :: Server a -> Handler a
+call :: (Asks m, Wire a) => m a -> Handler a
 call _ = inBrowser
+
+-- | The value as it is now, also when state changes after this line. The compiler writes it for a let in a handler
+now :: a -> Handler a
+now _ = inBrowser
+-- | What 'call' becomes: the function's name and its values. The function itself stays on the server
+callAs :: (Asks m, Wire a) => m a -> String -> [Json] -> Handler a
+callAs _ _ _ = inBrowser
+wire :: Wire a => a -> Json
+wire = toWire
+-- | What a server function may be
+class Monad m => Asks m where asks :: m a -> Server a
+instance Asks Server where asks = id
+instance Asks IO where asks = liftIO
 
 class ToHandler h where toHandler :: h -> Event -> Handler ()
 instance ToHandler (Handler a) where toHandler h _ = void h
@@ -89,26 +102,27 @@ require ok s m = unless ok (fail' s m)
 add :: (Frame -> IORef [(Text, Json)]) -> Text -> Json -> Server ()
 add which k v = Server (\f -> modifyIORef' (which f) ((k, v) :))
 
-stateAt :: Wire a => Text -> a -> Server (State a)
-stateAt n v = State n v <$ add frameState n (toWire v)
+stateAt :: Wire a => String -> a -> Server (State a)
+stateAt n v = State (T.pack n) v <$ add frameState (T.pack n) (toWire v)
 
-contextAt :: Wire a => Text -> Text -> a -> Server (State a)
-contextAt n key v = do
+contextAt :: Wire a => String -> Text -> a -> Server (State a)
+contextAt n0 key v = do
+  let n = T.pack n0
   j <- liftIO (ask "context" [JText key, toWire v])
   add frameState n j
   pure (State n (either (const v) id (fromWire j)))
 
-liveAt :: Wire a => Text -> Text -> a -> Server (State a)
+liveAt :: Wire a => String -> Text -> a -> Server (State a)
 liveAt n channel v = do
   m <- liftIO (ask "live" [JText channel, JText ""])
-  add frameLive n m
+  add frameLive (T.pack n) m
   stateAt n v
 
-liveFromAt :: Wire a => Text -> Text -> Text -> Server a -> Server (State a)
+liveFromAt :: (Asks m, Wire a) => String -> String -> Text -> m a -> Server (State a)
 liveFromAt n fn channel act = do
-  m <- liftIO (ask "live" [JText channel, JText fn])
-  add frameLive n m
-  act >>= stateAt n
+  m <- liftIO (ask "live" [JText channel, JText (T.pack fn)])
+  add frameLive (T.pack n) m
+  asks act >>= stateAt n
 
 el :: Int -> Text -> [Attr] -> [Html] -> Html
 el = HEl
@@ -142,23 +156,25 @@ cap = capIf True
 -- | The same, but it only goes to the page when what needs it can be shown at all
 capIf :: Wire a => Bool -> Int -> a -> Dyn (a -> b) -> Dyn b
 capIf may k a d = Dyn ([("k" <> T.pack (show k), toWire a) | may] ++ dynProps d) (dynValue d a)
-capState :: State a -> Dyn (State a -> b) -> Dyn b
-capState s d = Dyn (dynProps d) (dynValue d s)
+capState :: Wire a => String -> State a -> Dyn (State a -> b) -> Dyn b
+capState _ s d = Dyn (dynProps d) (dynValue d s)
 
-component :: Text -> Bool -> Server Html -> Server Html
-component name guarded act = pure (HRun name guarded act)
+component :: String -> Bool -> Bool -> Server Html -> Server Html
+component name guarded stateful act = pure (HRun (T.pack name) guarded stateful act)
+outer :: Html -> Html
+outer = HOuter
 
 -- ---------------------------------------------------------------- HTML
 
 renderPage :: Server Html -> IO Builder
 renderPage act = do
   f <- newFrame ""
-  runServer act f >>= html (Ctx f False Nothing)
+  runServer act f >>= html (Ctx f False Nothing Nothing)
 
-data Ctx = Ctx { frame :: Frame, inBlock :: Bool, chosen :: Maybe (IORef (Maybe Text)) }
+data Ctx = Ctx { frame :: Frame, inBlock :: Bool, chosen :: Maybe (IORef (Maybe Text)), around :: Maybe Ctx }
 
 newFrame :: Text -> IO Frame
-newFrame n = Frame n <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef False
+newFrame n = Frame n <$> newIORef [] <*> newIORef [] <*> newIORef [] <*> newIORef 0
 
 flat :: Html -> [Html]
 flat = \case { HNone -> []; HMany hs -> concatMap flat hs; h -> [h] }
@@ -170,6 +186,7 @@ html c = \case
   HRaw t -> pure (B.fromText t)
   HMany hs -> mconcat <$> mapM (html c) hs
   HAct act -> runServer act c.frame >>= html c
+  HOuter h -> html (maybe c (\o -> o { chosen = c.chosen }) c.around) h
   HBlock n d
     | c.inBlock -> html c (dynValue d)
     | otherwise -> do
@@ -177,43 +194,47 @@ html c = \case
         inner <- html c { inBlock = True } (dynValue d)
         let m = B.fromText (T.pack (show n))
         pure ("<!--pe:b:" <> m <> "-->" <> inner <> "<!--/pe:b:" <> m <> "-->")
-  HRun name guarded act -> do
+  HRun name guarded stateful act -> do
     may <- if guarded then ask "guard" [JText name] else pure (JBool True)
-    if may == JBool False then pure mempty else
-      if c.inBlock then runServer act c.frame >>= html c else island name act
+    if may == JBool False then pure mempty else island c stateful name act
   HEl n tag attrs kids -> uncurry (<>) <$> pieces c n tag attrs kids
 
 note :: Frame -> [(Text, Json)] -> IO ()
 note f ps = do
-  writeIORef (frameLives f) True
+  modifyIORef' (frameLives f) (+ 1)
   modifyIORef' (frameProps f) (reverse ps ++)
 
--- | A component with its state, and with its number in the page when something of it changes in the browser
-island :: Text -> Server Html -> IO Builder
-island name act = do
+-- | A component with its state, and with its number in the page when something of it changes in the browser. In a part
+-- that the browser draws, only its state stands at it.
+island :: Ctx -> Bool -> Text -> Server Html -> IO Builder
+island o stateful name act = do
   f <- newFrame name
   top <- flat <$> (runServer act f >>= settle f)
-  let c = Ctx f False Nothing
-  -- its inside first: that says whether it has anything for the browser
-  let one = case top of { [HEl n tag as ks] -> Just (n, tag, as, ks); _ -> Nothing }
-  body <- case one of
+  before <- readIORef (frameLives (frame o))
+  let c = Ctx f o.inBlock Nothing (Just o)
+      one = case top of { [HEl n tag as ks] -> Just (n, tag, as, ks); _ -> Nothing }
+  body <- case one of -- its inside first: that says whether it has anything for the browser
     Just (n, tag, as, ks) -> pieces c n tag as ks
     Nothing -> do { b <- mconcat <$> mapM (html c) top; pure (mempty, b) }
+  after <- readIORef (frameLives (frame o))
   lives <- readIORef (frameLives f)
-  number <- if lives then ask "island" [JText name] else pure JNull
+  number <- if lives > 0 && not o.inBlock then ask "island" [JText name] else pure JNull
+  st <- reverse <$> readIORef (frameState f)
   case number of
     JText i -> do
-      st <- reverse <$> readIORef (frameState f)
+      when (after > before) $ fail' 500 (name <> " has state or handlers of its own, and got something between its tags that changes in the browser too. Give it plain markup, or move the state out of one of the two") `runServer` f
       ps <- reverse <$> readIORef (frameProps f)
       lv <- reverse <$> readIORef (frameLive f)
       let pay = JObject ([("state", JObject st), ("props", JObject (once ps))] ++ [("live", JObject lv) | not (null lv)])
           at = B.fromText (" data-pe-id=\"" <> i <> "\" data-pe-comp=\"" <> escape name <> "\"")
           script = "<script type=\"application/json\" data-pe-state=\"" <> B.fromText i <> "\">" <> B.fromText (encodeForScript pay) <> "</script>"
-      pure $ (case one of
-        Just _ -> fst body <> at <> snd body
-        Nothing -> "<div" <> at <> " style=\"display:contents\">" <> snd body <> "</div>") <> script
-    _ -> pure (fst body <> snd body)
+      pure (wrap one body at <> script)
+    _ | o.inBlock && stateful -> pure (wrap one body (B.fromText (" data-pe-s=\"" <> escape (encodeText (JObject st)) <> "\"")))
+      | otherwise -> pure (fst body <> snd body)
   where
+    wrap one body at = case one of
+      Just _ -> fst body <> at <> snd body
+      Nothing -> "<div" <> at <> " style=\"display:contents\">" <> snd body <> "</div>"
     once = foldr (\(k, v) l -> (k, v) : filter ((/= k) . fst) l) []
     settle f h = case flat h of -- a component that is nothing but another one, or a do that ended early
       [HAct a] -> runServer a f >>= settle f
@@ -250,4 +271,4 @@ pieces c n tag attrs kids = do
 
 plainText :: [Html] -> Text
 plainText = T.concat . map go
-  where go = \case { HText t -> t; HMany hs -> plainText hs; HBlock _ d -> go (dynValue d); HEl _ _ _ ks -> plainText ks; _ -> "" }
+  where go = \case { HText t -> t; HMany hs -> plainText hs; HBlock _ d -> go (dynValue d); HOuter h -> go h; HEl _ _ _ ks -> plainText ks; _ -> "" }

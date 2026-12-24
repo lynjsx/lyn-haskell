@@ -1,202 +1,2041 @@
-/*! lyn-roc | MIT | What Roc in markup and in handlers means in the browser, for code made by src/lyn_component.c.
- * platform/Val.roc and platform/Lyn.roc do the same on the server: change both. tests/test_same.mjs compares them. */
+/*! lyn-haskell | MIT | Haskell in the browser. The first part is rt/head.js: values that wait until somebody needs them,
+ * numbers, texts and the page. The second part is Haskell (rt/LynRt and lib/Lyn), made by "make runtime". A thunk is a T, a
+ * constructor a C with its number and its fields, an Int a number, or a BigInt where a number isn't exact any more. */
 (function (g) {
   "use strict";
-  var MARK = "\u0001html";
-  function php() { return g.__pe && g.__pe.php; }
-  function nul(v) { return v === undefined || v === null; }
-  function isMap(v) { return v !== null && typeof v === "object" && !Array.isArray(v) && !isMark(v) && !(v instanceof Date) && !(typeof Node !== "undefined" && v instanceof Node); }
-  function isMark(v) { return v !== null && typeof v === "object" && typeof v[MARK] === "string"; }
-  function keys(o) { var p = php(); return p && p.ownKeys ? p.ownKeys(o) : Object.keys(o); }
-  /* in a map keys keep their order, also 2 before 1 */
-  function rec(pairs) {
-    var p = php(), l = [], at_ = Object.create(null);
-    function put(k, v) { if (k in at_) l[at_[k]][1] = v; else { at_[k] = l.length; l.push([k, v]); } }
-    pairs.forEach(function (x) {
-      if (x[0] === null) { if (isMap(x[1])) keys(x[1]).forEach(function (k) { put(k, x[1][k]); }); } else put(x[0], x[1]);
+  function T(f) { this.f = f; this.v = undefined; }
+  function C(t, a) { this.t = t; this.a = a; }
+  function IO(run) { this.io = run; }
+  function HsError(m) { this.message = m; this.name = "HaskellError"; this.stack = new Error(m).stack; }
+  HsError.prototype = Object.create(Error.prototype);
+  function loop() { throw new HsError("<<loop>>: a value that needs itself"); }
+  function e(x) { return x instanceof T ? force(x) : x; }
+  function force(x) {
+    if (x.f === null) return x.v;
+    var f = x.f, chain = null, v;
+    x.f = loop;
+    try {
+      v = f();
+      while (v instanceof T) {
+        if (v.f === null) { v = v.v; break; }
+        var h = v.f;
+        v.f = loop;
+        (chain || (chain = [])).push(v, h);
+        v = h();
+      }
+    } catch (err) {
+      x.f = f;
+      if (chain) for (var j = 0; j < chain.length; j += 2) chain[j].f = chain[j + 1];
+      throw err;
+    }
+    x.f = null; x.v = v;
+    if (chain) for (var i = 0; i < chain.length; i += 2) { chain[i].f = null; chain[i].v = v; }
+    return v;
+  }
+  function a(f, args) {
+    for (;;) {
+      f = e(f);
+      if (args.length === 0) return f;
+      if (typeof f !== "function") throw new HsError("something that is no function is called");
+      var n = f.length;
+      if (args.length === n) return f.apply(null, args);
+      if (args.length < n) return part(f, args, n - args.length);
+      f = f.apply(null, args.slice(0, n));
+      args = args.slice(n);
+    }
+  }
+  function part(f, have, more) {
+    switch (more) {
+      case 1: return function (x) { return f.apply(null, have.concat([x])); };
+      case 2: return function (x, y) { return f.apply(null, have.concat([x, y])); };
+      case 3: return function (x, y, z) { return f.apply(null, have.concat([x, y, z])); };
+      case 4: return function (x, y, z, w) { return f.apply(null, have.concat([x, y, z, w])); };
+      default: return function (x) { return part(f, have.concat([x]), more - 1); };
+    }
+  }
+  function a1(f, x) { f = e(f); return f.length === 1 ? f(x) : a(f, [x]); }
+  function a2(f, x, y) { f = e(f); return f.length === 2 ? f(x, y) : a(f, [x, y]); }
+  var bare = [];
+  for (var i = 0; i < 64; i++) bare.push(new C(i, []));
+  function n(t) { return bare[t] || new C(t, []); }
+  function c(t, f) { return new C(t, f); }
+  function t(f) { return new T(f); }
+
+  /* lists and texts */
+  var NIL = bare[0], UNIT = bare[0], NOTHING = bare[0];
+  function cons(x, r) { return new C(1, [x, r]); }
+  function list(xs) { var l = NIL; for (var i = xs.length - 1; i >= 0; i--) l = cons(xs[i], l); return l; }
+  function items(l) { var out = []; for (l = e(l); l.t === 1; l = e(l.a[1])) out.push(l.a[0]); return out; }
+  function s(text) { /* a String, one character at a time */
+    function from(i) {
+      if (i >= text.length) return NIL;
+      var p = text.codePointAt(i);
+      return cons(p, new T(function () { return from(i + (p > 0xFFFF ? 2 : 1)); }));
+    }
+    return from(0);
+  }
+  function str(l) {
+    var out = "", part_ = [];
+    for (l = e(l); l.t === 1; l = e(l.a[1])) {
+      var p = e(l.a[0]);
+      part_.push(p >= 0xD800 && p < 0xE000 ? 0xFFFD : p);
+      if (part_.length > 4000) { out += String.fromCodePoint.apply(null, part_); part_ = []; }
+    }
+    return out + String.fromCodePoint.apply(null, part_);
+  }
+  function chars(x) { return Array.from(x); }
+
+  /* numbers: exact, whatever their size */
+  function norm(b) { return b >= -9007199254740991n && b <= 9007199254740991n ? Number(b) : b; }
+  function wrap(b) { return norm(BigInt.asIntN(64, b)); }
+  function exact(r) { return Number.isSafeInteger(r); }
+  function zero(b) { if (b === 0) throw new HsError("divide by zero"); }
+  function op(fast, big, fix) {
+    return function (x, y) {
+      x = e(x); y = e(y);
+      if (typeof x === "number" && typeof y === "number") { var r = fast(x, y); if (exact(r)) return r + 0; }
+      return fix(big(BigInt(x), BigInt(y)));
+    };
+  }
+  function divs(fast, big, fix) { var f = op(fast, big, fix); return function (x, y) { y = e(y); zero(y); return f(x, y); }; }
+  function bdiv(x, y) { var q = x / y, r = x % y; return r !== 0n && (r < 0n) !== (y < 0n) ? q - 1n : q; }
+  function bmod(x, y) { var r = x % y; return r !== 0n && (r < 0n) !== (y < 0n) ? r + y : r; }
+  function sDiv(x, y) { var r = x % y; return (x - r) / y - (r !== 0 && (r < 0) !== (y < 0) ? 1 : 0); }
+  function sMod(x, y) { var r = x % y; return r !== 0 && (r < 0) !== (y < 0) ? r + y : r; }
+  function num(b) { return typeof b === "bigint" ? Number(b) : b; }
+  function ratio(p, q) { /* the nearest Double */
+    p = BigInt(e(p)); q = BigInt(e(q));
+    if (q === 0n) return p > 0n ? Infinity : p < 0n ? -Infinity : NaN;
+    var neg = p < 0n;
+    if (neg) p = -p;
+    if (p === 0n) return 0;
+    if (p <= 9007199254740991n && q <= 9007199254740991n) return (neg ? -1 : 1) * (Number(p) / Number(q));
+    var len = function (b) { return b.toString(2).length; }, sh = 66 - (len(p) - len(q));
+    var m = sh >= 0 ? (p << BigInt(sh)) / q : p / (q << BigInt(-sh)), sticky = (sh >= 0 ? (p << BigInt(sh)) % q : p % (q << BigInt(-sh))) !== 0n;
+    if (sticky) m |= 1n;
+    var out = Number(m);
+    for (var k = -sh; k !== 0;) { var step = Math.max(-1000, Math.min(1000, k)); out *= Math.pow(2, step); k -= step; }
+    return neg ? -out : out;
+  }
+  function parts(d) { /* d as numerator and denominator */
+    if (!isFinite(d)) throw new HsError("NaN and Infinity have no fraction");
+    var q = 1n;
+    while (!Number.isInteger(d)) { d *= 2; q *= 2n; }
+    return [norm(BigInt(d)), norm(q)];
+  }
+  function showD(d) { /* as show does it: 2.0, 0.1, 1.0e-2, 1.2345678e7 */
+    if (d !== d) return "NaN";
+    if (d === Infinity) return "Infinity";
+    if (d === -Infinity) return "-Infinity";
+    var neg = d < 0 || Object.is(d, -0) ? "-" : "", x = Math.abs(d);
+    if (x === 0) return neg + "0.0";
+    var p = x.toExponential().split("e"), ds = p[0].replace(".", ""), ex = Number(p[1]);
+    if (x >= 0.1 && x < 10000000) {
+      if (ex < 0) return neg + "0." + "0".repeat(-ex - 1) + ds;
+      if (ds.length <= ex + 1) return neg + ds + "0".repeat(ex + 1 - ds.length) + ".0";
+      return neg + ds.slice(0, ex + 1) + "." + ds.slice(ex + 1);
+    }
+    return neg + ds[0] + "." + (ds.slice(1) || "0") + "e" + ex;
+  }
+  function even(x) { var f = Math.floor(x), d = x - f; return d < 0.5 ? f : d > 0.5 ? f + 1 : f % 2 === 0 ? f : f + 1; }
+  var MATH = { neg: function (x) { return -x; }, sign: function (x) { return x > 0 ? 1 : x < 0 ? -1 : x; }, even: even, pi: function () { return Math.PI; } };
+  var CLASSES = { space: /^[\t-\r\p{Zs}]$/u, digit: /^[0-9]$/, alpha: /^\p{L}$/u, alnum: /^[\p{L}\p{N}\p{M}]$/u, upper: /^[\p{Lu}\p{Lt}]$/u, lower: /^\p{Ll}$/u, punct: /^\p{P}$/u, symbol: /^\p{S}$/u, number: /^\p{N}$/u, control: /^\p{Cc}$/u, print: /^[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]$/u, separator: /^\p{Z}$/u, hex: /^[0-9a-fA-F]$/, oct: /^[0-7]$/, AZ: /^[A-Z]$/, az: /^[a-z]$/ };
+  function one(f) { return function (p) { p = e(p); var ch = String.fromCodePoint(p), r = f(ch); return chars(r).length === 1 ? r.codePointAt(0) : p; }; }
+  function byPoints(x, y) { /* texts in the order of their characters */
+    var k = 0;
+    while (k < x.length && k < y.length && x.charCodeAt(k) === y.charCodeAt(k)) k++;
+    if (k > 0 && (x.charCodeAt(k) & 0xFC00) === 0xDC00) k--;
+    return (k < x.length ? x.codePointAt(k) : -1) < (k < y.length ? y.codePointAt(k) : -1);
+  }
+  function bool(f) { return function (x, y) { return f(e(x), e(y)); }; }
+  function split(sep, x) { if (sep === "") throw new HsError("Data.Text.splitOn: empty input"); return x.split(sep); }
+
+  var H = {
+    T: T, C: C, IO: IO, t: t, e: e, a: a, a1: a1, a2: a2, n: n, c: c, s: s, str: str, list: list, items: items,
+    tag: function (v) { return v === true ? 1 : v === false ? 0 : v.t; },
+    J$addInt: op(function (x, y) { return x + y; }, function (x, y) { return x + y; }, wrap),
+    J$subInt: op(function (x, y) { return x - y; }, function (x, y) { return x - y; }, wrap),
+    J$mulInt: op(function (x, y) { return x * y; }, function (x, y) { return x * y; }, wrap),
+    J$quotInt: divs(function (x, y) { return Math.trunc((x - x % y) / y); }, function (x, y) { return x / y; }, wrap),
+    J$remInt: divs(function (x, y) { return x % y; }, function (x, y) { return x % y; }, wrap),
+    J$divInt: divs(sDiv, bdiv, wrap),
+    J$modInt: divs(sMod, bmod, wrap),
+    J$addInteger: op(function (x, y) { return x + y; }, function (x, y) { return x + y; }, norm),
+    J$subInteger: op(function (x, y) { return x - y; }, function (x, y) { return x - y; }, norm),
+    J$mulInteger: op(function (x, y) { return x * y; }, function (x, y) { return x * y; }, norm),
+    J$quotInteger: divs(function (x, y) { return Math.trunc((x - x % y) / y); }, function (x, y) { return x / y; }, norm),
+    J$remInteger: divs(function (x, y) { return x % y; }, function (x, y) { return x % y; }, norm),
+    J$divInteger: divs(sDiv, bdiv, norm),
+    J$modInteger: divs(sMod, bmod, norm),
+    J$addD: function (x, y) { return e(x) + e(y); }, J$subD: function (x, y) { return e(x) - e(y); },
+    J$mulD: function (x, y) { return e(x) * e(y); }, J$divD: function (x, y) { return e(x) / e(y); },
+    J$powD: function (x, y) { x = e(x); y = e(y); return x === 1 ? 1 : Math.pow(x, y); }, J$atan2D: function (x, y) { return Math.atan2(e(x), e(y)); },
+    J$same: function (x, y) { x = e(x); y = e(y); return x === y || (typeof x === "bigint" && typeof y === "bigint" && x === y); },
+    J$less: function (x, y) { return e(x) < e(y); }, J$lessEq: function (x, y) { return e(x) <= e(y); },
+    J$sameText: function (x, y) { return e(x) === e(y); }, J$lessText: bool(byPoints),
+    J$toInt: function (x) { x = e(x); return typeof x === "bigint" ? wrap(x) : x; },
+    J$fromInt: function (x) { return x; },
+    J$intD: function (x) { return num(e(x)); },
+    J$truncD: function (x) { x = e(x); if (!isFinite(x)) return wrap(0n); x = Math.trunc(x); return exact(x) ? x + 0 : norm(BigInt(x)); },
+    J$numerD: function (x) { return parts(e(x))[0]; }, J$denomD: function (x) { return parts(e(x))[1]; },
+    J$ratioD: ratio,
+    J$mathD: function (f, x) { f = e(f); return (MATH[f] || Math[f])(e(x)); },
+    J$isNaND: function (x) { return e(x) !== e(x); }, J$isInfD: function (x) { x = e(x); return x === Infinity || x === -Infinity; },
+    J$isNegZeroD: function (x) { return Object.is(e(x), -0); },
+    J$showInt: function (x) { return s(String(e(x))); }, J$showD: function (x) { return s(showD(e(x))); },
+    J$packJ: function (l) { return str(l); }, J$unpackJ: function (x) { return s(e(x)); },
+    J$appendT: function (x, y) { return e(x) + e(y); }, J$lengthT: function (x) { x = e(x); var k = 0; for (var i = 0; i < x.length; i++) if ((x.charCodeAt(i) & 0xFC00) !== 0xDC00) k++; return k; },
+    J$concatT: function (l) { return items(l).map(e).join(""); }, J$joinT: function (sep, l) { return items(l).map(e).join(e(sep)); },
+    J$replaceT: function (x, y, z) { x = e(x); if (x === "") throw new HsError("Data.Text.replace: empty input"); return e(z).split(x).join(e(y)); },
+    J$splitT: function (sep, x) { return list(split(e(sep), e(x))); },
+    J$hasT: function (x, y) { return e(y).includes(e(x)); }, J$startsT: function (x, y) { return e(y).startsWith(e(x)); }, J$endsT: function (x, y) { return e(y).endsWith(e(x)); },
+    J$upperT: function (x) { return e(x).toUpperCase(); }, J$lowerT: function (x) { return e(x).toLowerCase(); },
+    J$upperC: one(function (x) { return x.toUpperCase(); }), J$lowerC: one(function (x) { return x.toLowerCase(); }),
+    J$classC: function (k, x) { return CLASSES[e(k)].test(String.fromCodePoint(e(x))); },
+    J$ordC: function (x) { return x; }, J$chrC: function (x) { x = e(x); if (!(x >= 0 && x <= 1114111)) throw new HsError("Prelude.chr: bad argument: " + x); return x; },
+    J$failJ: function (m) { throw new HsError(str(m)); },
+    J$pureIO: function (x) { return new IO(function () { return x; }); },
+    J$bindIO: function (m, k) { return new IO(function () { return then(run(m), function (x) { return run(a1(k, x)); }); }); }
+  };
+
+  /* actions: what gives a promise makes everything after it wait */
+  function run(m) { return e(m).io(); }
+  function then(r, k) { return r instanceof Promise ? r.then(k) : k(r); }
+  function act(f) { return new IO(f); }
+
+  /* JSON of the page <-> Lyn.Json: JNull JBool JInt JNum JText JList JObject */
+  function fromJs(v) {
+    if (v === null || v === undefined) return n(0);
+    switch (typeof v) {
+      case "boolean": return c(1, [v]);
+      case "number": return Number.isSafeInteger(v) && !Object.is(v, -0) ? c(2, [v]) : c(3, [v]);
+      case "string": return c(4, [v]);
+      case "bigint": return c(2, [norm(v)]);
+    }
+    if (Array.isArray(v)) return c(5, [list(v.map(function (x) { return t(function () { return fromJs(x); }); }))]);
+    var own = g.__pe && g.__pe.php && g.__pe.php.ownKeys ? g.__pe.php.ownKeys(v) : Object.keys(v);
+    return c(6, [list(own.map(function (k) { return c(0, [k, t(function () { return fromJs(v[k]); })]); }))]);
+  }
+  function toJs(j) {
+    j = e(j);
+    switch (j.t) {
+      case 0: return null;
+      case 1: case 4: return e(j.a[0]);
+      case 2: case 3: j = e(j.a[0]); return typeof j === "bigint" ? String(j) : j;
+      case 5: return items(j.a[0]).map(toJs);
+      default:
+        var l = items(j.a[0]).map(function (p) { p = e(p); return [e(p.a[0]), toJs(p.a[1])]; }), php = g.__pe && g.__pe.php;
+        return php && php.object ? php.object(l) : Object.fromEntries(l);
+    }
+  }
+  function decode(d, v) { /* with the type's Wire */
+    var r = e(a1(e(d).fromWire, fromJs(v)));
+    if (r.t === 0) throw new HsError(e(r.a[0]));
+    return e(r.a[0]);
+  }
+  function encode(d, v) { return toJs(a1(e(d).toWire, v)); }
+  function State(at, name, wire) { this.at = at; this.name = name; this.wire = wire; }
+  function read(st) { st = e(st); return decode(st.wire, st.at[st.name]); }
+  function write(st, v) { st.at[st.name] = encode(st.wire, v); return UNIT; }
+  H.state = function (at, name, wire) { return new State(at, name, wire); };
+  H.prop = function (p, k, wire) { return t(function () { return decode(wire, p[k]); }); };
+  H.L$readState = function (st) { return read(st); };
+  H.L$$3d_$3a_ = function (st, v) { return act(function () { return write(e(st), v); }); };
+  H.L$$2b_$3d_ = function (d, st, v) { return act(function () { st = e(st); return write(st, a2(e(d).$2b_, read(st), v)); }); };
+  H.L$$2d_$3d_ = function (d, st, v) { return act(function () { st = e(st); return write(st, a2(e(d).$2d_, read(st), v)); }); };
+  H.L$$25_$3d_ = function (st, f) { return act(function () { st = e(st); return write(st, a1(f, read(st))); }); };
+  H.L$$3c_$7e_ = function (st, m) { return act(function () { return then(run(m), function (v) { return write(e(st), v); }); }); };
+  H.L$encodeText = function (j) { return JSON.stringify(toJs(j)); };
+  H.L$fail$q = function (code, m) { return function () { return act(function () { throw new HsError(e(m)); }); }; };
+  H.L$inBrowser = act(function () { throw new HsError("This can't be done here"); });
+  H.B$userError = function (m) { return m; };
+  H.B$ioError = function (m) { return act(function () { throw new HsError(str(m)); }); };
+  H.L$now = function (x) { return act(function () { return e(x); }); };
+  H.L$callAs = function (_, d, __, name, args) {
+    return act(function () { return g.__lyn.callServer(str(name), items(args).map(toJs)).then(function (r) { return decode(d, r); }); });
+  };
+  H.L$stateAt = function (d, name, v) {
+    return function (fr) { return act(function () { fr = e(fr); var k = str(name); if (!(k in fr.s)) fr.s[k] = encode(d, v); return new State(fr.s, k, d); }); };
+  };
+
+  /* Html: HNone HText HRaw HMany HEl HBlock HRun HOuter HAct */
+  var frame = { s: {} }, tpls = Object.create(null);
+  function html(h) {
+    h = e(h);
+    switch (h.t) {
+      case 0: return "";
+      case 1: return e(h.a[0]);
+      case 2: return g.__pe.h("lyn-html", { style: "display:contents", html: e(h.a[0]) });
+      case 3: return items(h.a[0]).map(html);
+      case 4: return element(e(h.a[1]), items(h.a[2]), items(h.a[3]));
+      case 5: return html(e(h.a[1]).a[1]);
+      case 6: return component(e(h.a[0]), e(h.a[2]), h.a[3]);
+      case 7: return html(h.a[0]);
+      default: return html(server(h.a[0], frame));
+    }
+  }
+  function server(m, fr) { return run(a1(m, fr)); }
+  function attr(v) { v = e(v); return v.t === 2 ? null : e(v.a[0]); } /* AText ABool ANone */
+  function element(tag, attrs, kids) {
+    var p = {};
+    attrs.forEach(function (x) { /* Attr Key Bound On */
+      x = e(x);
+      if (x.t === 0) p[e(x.a[0])] = attr(x.a[1]);
+      else if (x.t === 1) p.key = attr(x.a[0]);
+      else if (x.t === 2) p[e(x.a[1])] = attr(e(x.a[2]).a[1]);
+      else { var f = e(x.a[2]).a[1], ev = e(x.a[1]); p["on" + ev.charAt(0).toUpperCase() + ev.slice(1)] = function (st, props, event) { return run(a1(f, event)); }; }
     });
-    return p && p.object ? p.object(l) : Object.fromEntries(l);
+    return g.__pe.h.apply(null, [tag, p].concat(kids.map(html)));
   }
+  function component(name, stateful, body) {
+    if (!stateful) return html(server(body, frame));
+    var tpl = tpls[name] || (tpls[name] = {
+      name: name,
+      init: function (at) { var fr = { s: {} }; server(at.body, fr); return fr.s; },
+      render: function (st, at) { return html(server(at.body, { s: st })); }
+    });
+    return g.__pe.c(tpl, { body: body });
+  }
+  H.html = html;
+  H.attr = attr;
+  H.event = function (m) { return run(m); };
 
-  function num(v) { /* Val.as_number: what counts as a number, else 0 */
-    if (typeof v === "number") return v;
-    if (typeof v === "boolean") return v ? 1 : 0;
-    if (typeof v === "string") { var n = read(v); return n === null ? 0 : n; }
-    return 0;
-  }
-  function read(s) { /* Val.read_number */
-    s = s.trim();
-    return /^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$/.test(s) ? Number(s) : null;
-  }
-  function text(v) {
-    if (nul(v)) return "";
-    if (typeof v === "string") return v;
-    if (typeof v === "boolean") return v ? "true" : "false";
-    if (typeof v === "number") return v === 0 ? "0" : String(v);
-    if (isMark(v)) return v[MARK];
-    return json(v);
-  }
-  function json(v) {
-    if (nul(v) || (typeof v === "number" && !isFinite(v))) return "null";
-    if (typeof v === "number") return v === 0 ? "0" : String(v);
-    if (typeof v !== "object") return JSON.stringify(v);
-    if (Array.isArray(v)) return "[" + v.map(json).join(",") + "]";
-    return "{" + keys(v).map(function (k) { return JSON.stringify(k) + ":" + json(v[k]); }).join(",") + "}";
-  }
-  function yes(v) {
-    if (nul(v) || v === false || v === 0 || v !== v || v === "") return false;
-    if (Array.isArray(v)) return v.length > 0;
-    if (isMark(v)) return v[MARK] !== "";
-    return isMap(v) ? keys(v).length > 0 : true;
-  }
-  function eq(a, b) {
-    if (nul(a) || nul(b)) return nul(a) && nul(b);
-    if (typeof a !== typeof b) return false;
-    if (typeof a !== "object") return a === b;
-    if (Array.isArray(a)) return Array.isArray(b) && a.length === b.length && a.every(function (x, i) { return eq(x, b[i]); });
-    if (Array.isArray(b)) return false;
-    if (isMark(a) || isMark(b)) return isMark(a) && isMark(b) && a[MARK] === b[MARK];
-    var k = keys(a);
-    return k.length === keys(b).length && k.every(function (x) { return Object.prototype.hasOwnProperty.call(b, x) && eq(a[x], b[x]); });
-  }
-  function bytes(s) { return new TextEncoder().encode(s); }
-  function order(a, b) { /* texts by their bytes, everything else as numbers */
-    if (typeof a === "string" && typeof b === "string") {
-      var x = bytes(a), y = bytes(b);
-      for (var i = 0; i < x.length && i < y.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
-      return x.length === y.length ? 0 : x.length < y.length ? -1 : 1;
-    }
-    var m = num(a), n = num(b);
-    return m < n ? -1 : m > n ? 1 : 0;
-  }
-  function items(v) { return Array.isArray(v) ? v : []; }
-  function entries(v) { return isMap(v) ? keys(v).map(function (k) { return [k, v[k]]; }) : []; }
-  function get(v, k) {
-    if (Array.isArray(v)) return /^(0|[1-9]\d*)$/.test(k) ? at(v, Number(k)) : null;
-    if (v && typeof v === "object" && !isMap(v)) return typeof v.get === "function" ? v.get(k) : v[k];
-    if (typeof FormData !== "undefined" && v instanceof FormData) return v.get(k);
-    return isMap(v) && Object.prototype.hasOwnProperty.call(v, k) && v[k] !== undefined ? v[k] : null;
-  }
-  function at(v, i) { return Array.isArray(v) && typeof i === "number" && i >= 0 && i < v.length && v[i] !== undefined ? v[i] : null; }
-  function set(v, k, x) {
-    if (!nul(v) && !isMap(v)) throw new Error(Array.isArray(v) ? "A list has no keys, so \"" + k + "\" can't be set in it. Its places are changed with map" : "\"" + k + "\" can't be set in a value that is no map");
-    var out = entries(v), hit = false;
-    out = out.map(function (e) { if (e[0] === k) { hit = true; return [k, x]; } return e; });
-    if (!hit) out.push([k, x]);
-    return rec(out);
-  }
-  function len(v) { return typeof v === "string" ? bytes(v).length : Array.isArray(v) ? v.length : isMap(v) ? keys(v).length : 0; }
-  function upTo(v, d) { return v === undefined ? d : v; }
-  function toInt(v, d) { /* Val.to_i64 */
-    if (typeof v === "number") return isFinite(v) ? Math.trunc(v) || 0 : upTo(d, 0);
-    if (typeof v === "boolean") return v ? 1 : 0;
-    if (typeof v === "string") { var n = read(v); return n === null ? upTo(d, 0) : Math.trunc(n) || 0; }
-    return upTo(d, 0);
-  }
-  function toNum(v, d) {
-    if (typeof v === "number") return v;
-    if (typeof v === "boolean") return v ? 1 : 0;
-    if (typeof v === "string") { var n = read(v); return n === null ? upTo(d, 0) : n; }
-    return upTo(d, 0);
-  }
-  function trim(v) { return text(v).replace(/^[\s\u0000-\u0020]+|[\s\u0000-\u0020]+$/g, ""); }
-  function lower(v) { return text(v).replace(/[A-Z]/g, function (c) { return c.toLowerCase(); }); }
-  function upper(v) { return text(v).replace(/[a-z]/g, function (c) { return c.toUpperCase(); }); }
-  function commas(s) { return s.replace(/\B(?=(\d{3})+$)/g, ","); }
-  function plus(a, b) { return typeof a === "string" || typeof b === "string" ? text(a) + text(b) : num(a) + num(b); }
-  function append(l, x) {
-    if (!nul(l) && !Array.isArray(l)) throw new Error(isMap(l) ? "Nothing can be appended to a map. Set a key: set(\"name\", value)" : "Something can be appended to a list only");
-    return items(l).concat([x]);
-  }
-  function sortBy(v, f) { return items(v).map(function (x) { return [f(x), x]; }).sort(function (a, b) { return order(a[0], b[0]); }).map(function (p) { return p[1]; }); }
-  function pick(v, d, f) { return nul(v) ? d : f(v); }
-
-  function show(v) { /* between tags; markup of a function stands in an element of its own */
-    if (nul(v) || typeof v === "boolean") return "";
-    if (isMark(v)) return g.__pe.h("lyn-html", { style: "display:contents", html: v[MARK] });
-    if (Array.isArray(v)) return v.map(show);
-    if (typeof v === "object" && !isMap(v)) return v;
-    return isMap(v) ? "" : text(v);
-  }
-
-  /* A component in a part that the browser draws: the server made its HTML. From the server it comes ready; when it
-   * comes back, its parts get ids of their own and start with the state they had at first. */
-  var parts = 0;
-  function part(v) {
-    return g.__pe.h("lyn-part", { style: "display:contents", html: v[MARK], onMount: function (s, p, el) {
-      if (!el.hasAttribute("data-pe-html")) return;
-      el.removeAttribute("data-pe-html");
-      el.querySelectorAll("[data-pe-id],script[data-pe-state]").forEach(function (x) {
-        if (x.closest("[data-pe-html]")) return;
-        ["data-pe-id", "data-pe-state"].forEach(function (a) { if (x.hasAttribute(a)) x.setAttribute(a, x.getAttribute(a) + "." + (parts + 1)); });
-      });
-      parts++;
-    } });
-  }
-
-  var L = {
-    null_val: function () { return null; },
-    str: function (v) { return v; }, int: function (v) { return v; }, num: function (v) { return v; }, bool: function (v) { return v; },
-    arr: function (v) { return v; }, obj: function (l) { return rec(items(l)); }, from: function (v) { return v; },
-    is_null: nul, truthy: yes,
-    as_str: text,
-    as_int: toInt, as_num: toNum,
-    as_bool: function (v, d) { return nul(v) ? d : typeof v === "boolean" ? v : yes(v); },
-    get: get,
-    get_str: function (v, k, d) { return pick(get(v, k), d, text); },
-    get_int: function (v, k, d) { return pick(get(v, k), d, function (x) { return toInt(x, d); }); },
-    get_num: function (v, k, d) { return pick(get(v, k), d, function (x) { return toNum(x, d); }); },
-    get_bool: function (v, k, d) { return pick(get(v, k), d, function (x) { return typeof x === "boolean" ? x : yes(x); }); },
-    has_key: function (v, k) { return isMap(v) && Object.prototype.hasOwnProperty.call(v, k); },
-    items: items, entries: entries, len: len, at: at, set: set, push: append, sort_by: sortBy, to_json: json,
-    merge: function (a, b) { return entries(b).reduce(function (m, e) { return set(m, e[0], e[1]); }, a); },
-    coalesce: function (a, b) { return nul(a) || a === "" ? b : a; },
-    classes: function (l) { return items(l).filter(function (s) { return s !== ""; }).join(" "); },
-    thousands: function (n) { return (n < 0 ? "-" : "") + commas(String(Math.abs(n))); },
-    format_money: function (c) { var a = Math.abs(c), r = a % 100; return (c < 0 ? "-" : "") + commas(String(Math.floor(a / 100))) + "." + (r < 10 ? "0" : "") + r; }
+  /* what a handler can do (lib/Lyn/Browser.hs) */
+  function maybe(v) { return v === null || v === undefined ? NOTHING : c(1, [v]); }
+  function did(f) { return act(function () { f(); return UNIT; }); }
+  function gives(f) { return act(f); }
+  H.L$targetValue = function (ev) { ev = e(ev); var x = ev.target; return x && x.value !== undefined ? String(x.value) : ""; };
+  H.L$targetChecked = function (ev) { return !!e(ev).target.checked; };
+  H.L$targetFiles = function (ev) { return list(Array.from(e(ev).target.files || []).map(function (f) { return f.name; })); };
+  H.L$eventKey = function (ev) { return e(ev).key || ""; };
+  H.L$formValue = function (k, ev) { var f = e(ev).target; f = f.form || f; var v = new FormData(f).get(e(k)); return typeof v === "string" ? v : v ? v.name : ""; };
+  H.L$preventDefault = function (ev) { return did(function () { e(ev).preventDefault(); }); };
+  H.L$stopPropagation = function (ev) { return did(function () { e(ev).stopPropagation(); }); };
+  H.L$resetForm = function (ev) { return did(function () { var f = e(ev).target; (f.form || f).reset(); }); };
+  H.L$setDragData = function (x, ev) { return did(function () { e(ev).dataTransfer.setData("text/plain", e(x)); }); };
+  H.L$dragData = function (ev) { return e(ev).dataTransfer.getData("text/plain"); };
+  H.L$navigate = function (u) { return did(function () { g.__lyn.navigate(e(u)); }); };
+  H.L$reload = did(function () { g.location.reload(); });
+  H.L$alert = function (m) { return did(function () { g.alert(e(m)); }); };
+  H.L$confirm = function (m) { return gives(function () { return !!g.confirm(e(m)); }); };
+  H.L$prompt = function (m, d) { return gives(function () { return maybe(g.prompt(e(m), e(d))); }); };
+  H.L$logText = function (m) { return did(function () { console.log(e(m)); }); };
+  H.L$delay = function (ms) { return gives(function () { return new Promise(function (ok) { g.setTimeout(function () { ok(UNIT); }, num(e(ms))); }); }); };
+  H.L$focusOn = function (q) { return did(function () { var x = g.document.querySelector(e(q)); if (x) x.focus(); }); };
+  H.L$copyText = function (x) { return gives(function () { return g.navigator.clipboard.writeText(e(x)).then(function () { return UNIT; }); }); };
+  H.L$storageGet = function (k) { return gives(function () { return maybe(g.localStorage.getItem(e(k))); }); };
+  H.L$storageSet = function (k, v) { return did(function () { g.localStorage.setItem(e(k), e(v)); }); };
+  H.L$currentPath = gives(function () { return g.location.pathname; });
+  H.L$nowMillis = gives(function () { return Date.now(); });
+  H.L$attempt = function (m) {
+    function bad(err) { return c(0, [String((err && err.message) || err)]); }
+    return gives(function () { try { var r = run(m); return r instanceof Promise ? r.then(function (v) { return c(1, [v]); }, bad) : c(1, [r]); } catch (err) { return bad(err); } });
+  };
+  H.L$upload = function (u, ev) {
+    return gives(function () {
+      var f = e(ev).target; f = f.form || f;
+      return g.fetch(e(u), { method: "POST", body: new FormData(f), headers: { "X-Lyn-RPC": "1" } }).then(function (r) { return r.text().then(function (x) { if (!r.ok) throw new HsError(x); return x; }); });
+    });
   };
 
-  g.__lc = {
-    L: L, x: show, part: part, yes: yes, rec: rec,
-    a: function (v) { return nul(v) || v === false ? null : v === true ? true : text(v); }, /* in an attribute */
-    from: function (v) { return v; }, str: text, int: toInt, num: toNum, push: append,
-    remove_at: function (l, i) { return items(l).filter(function (_, k) { return k !== i; }); },
-    without: function (l, x) { return items(l).filter(function (o) { return !eq(o, x); }); },
+  /* read: what stands in a field, as readMaybe understands it */
+  function reader(re, f) { return { read: function (x) { x = x.trim(); while (/^\(.*\)$/.test(x)) x = x.slice(1, -1).trim(); return re.test(x) ? f(x) : undefined; } }; }
+  function whole(fix) { return reader(/^-?\s*\d+$/, function (x) { return fix(BigInt(x.replace(/\s/g, ""))); }); }
+  H.B$$fReadInt = whole(wrap);
+  H.B$$fReadInteger = whole(norm);
+  H.B$$fReadDouble = reader(/^(-?\s*\d+(\.\d+)?([eE][-+]?\d+)?|NaN|-?\s*Infinity)$/, function (x) { return Number(x.replace(/\s/g, "")); });
+  H.B$$fReadBool = reader(/^(True|False)$/, function (x) { return x === "True"; });
+  H.B$readMaybe = function (d, x) { var r = e(d).read(str(x)); return r === undefined ? NOTHING : c(1, [r]); };
+  H.B$read = function (d, x) { var r = e(d).read(str(x)); if (r === undefined) throw new HsError("Prelude.read: no parse"); return r; };
 
-    is_null: nul, truthy: yes, not: function (v) { return !yes(v); }, to_str: text, to_i64: toInt, to_f64: toNum,
-    to_bool: function (v, d) { return L.as_bool(v, d); },
-    to_json: json, is_eq: eq,
-    is_lt: function (a, b) { return order(a, b) < 0; }, is_gt: function (a, b) { return order(a, b) > 0; },
-    is_lte: function (a, b) { return order(a, b) <= 0; }, is_gte: function (a, b) { return order(a, b) >= 0; },
-    plus: plus, minus: function (a, b) { return num(a) - num(b); }, times: function (a, b) { return num(a) * num(b) || 0; },
-    div_by: function (a, b) { var d = num(b); return d === 0 ? null : num(a) / d || 0; },
-    div_trunc_by: function (a, b) { var d = num(b); return d === 0 ? null : Math.trunc(num(a) / d) || 0; },
-    rem_by: function (a, b) { var d = num(b); return d === 0 ? null : num(a) % d || 0; },
-    negate: function (a) { return 0 - num(a); }, abs: function (a) { return Math.abs(num(a)); },
-    get: get, at: at, set: set, has_key: L.has_key, items: items, entries: entries, len: len, is_empty: function (v) { return !yes(v); },
-    first: function (v) { return at(items(v), 0); }, last: function (v) { return at(items(v), items(v).length - 1); },
-    append: append,
-    concat: function (a, b) { return Array.isArray(a) && Array.isArray(b) ? a.concat(b) : text(a) + text(b); },
-    map: function (v, f) { return items(v).map(function (x) { return f(x); }); },
-    map_with_index: function (v, f) { return items(v).map(function (x, i) { return f(x, i); }); },
-    keep_if: function (v, f) { return items(v).filter(function (x) { return yes(f(x)); }); },
-    drop_if: function (v, f) { return items(v).filter(function (x) { return !yes(f(x)); }); },
-    count_if: function (v, f) { return items(v).filter(function (x) { return yes(f(x)); }).length; },
-    sort_by: sortBy,
-    any: function (v, f) { return items(v).some(function (x) { return yes(f(x)); }); },
-    all: function (v, f) { return items(v).every(function (x) { return yes(f(x)); }); },
-    contains: function (v, x) { return Array.isArray(v) ? v.some(function (o) { return eq(o, x); }) : text(v).indexOf(text(x)) >= 0; },
-    starts_with: function (v, s) { return text(v).startsWith(s); }, ends_with: function (v, s) { return text(v).endsWith(s); },
-    trim: trim, with_ascii_lowercased: lower, with_ascii_uppercased: upper,
-    join_with: function (l, s) { return items(l).map(text).join(s); },
+  /* the names of types, constructors and fields (GHC.Generics) */
+  function named(sym) { return s(typeof e(sym) === "string" ? e(sym) : str(sym)); }
+  H.B$$fConstructorMetaCons = function (sym, fix, rec) { return { conName: function () { return named(sym); }, conFixity: function () { return n(0); }, conIsRecord: function () { return e(rec) === true; } }; };
+  H.B$$fSelectorMetaSel = function (name) { return { selName: function () { var m = e(name); return m.t === 1 ? named(m.a[0]) : NIL; } }; };
+  H.B$$fSingIMaybeJust = function (sym) { return c(1, [sym]); };
+  H.B$$fSingIMaybeNothing = NOTHING;
+  H.B$$fSingISymbola = function (sym) { return sym; };
+  H.B$$fSingIBoolTrue = true;
+  H.B$$fSingIBoolFalse = false;
+  ["SourceUnpackednessNoSourceUnpackedness", "SourceStrictnessNoSourceStrictness", "SourceStrictnessSourceStrict", "DecidedStrictnessDecidedLazy", "DecidedStrictnessDecidedStrict", "DecidedStrictnessDecidedUnpack", "FixityIPrefixI"].forEach(function (k) { H["B$$fSingI" + k] = n(0); });
+  H.B$patError = H.B$recSelError = H.B$noMethodBindingError = H.B$recConError = H.B$absentErr = function (m) { throw new HsError(String(m).split("|").join(": ")); };
 
-    page: {
-      navigate: function (u, o) { return g.__lyn.navigate(text(u), isMap(o) ? o : undefined); }, /* { reload: True, replace: True } */
-      reload: function () { g.location.reload(); },
-      confirm: function (s) { return g.confirm(text(s)); },
-      alert: function (s) { g.alert(text(s)); return null; },
-      prompt: function (s, d) { return g.prompt(text(s), d === undefined ? "" : text(d)); },
-      after: function (ms, f) { return g.setTimeout(f, ms); }
-    }
-  };
+  H.B$$ = (f$0,g$1,x$2)=>H.a1(f$0,H.t(()=>H.a1(g$1,x$2)));
+  H.B$$$1 = (f$0,x$1)=>H.a1(f$0,x$1);
+  H.B$$$21_ = (f$0,x$1)=>{const wild$2=H.e(x$1);return H.a1(f$0,wild$2);};
+  H.B$$$3e_ = (dFunctor$0,m$1,b$2)=>H.a2(H.e(dFunctor$0).fmap,H.t(()=>H.a1(H.B$const,b$2)),m$1);
+  H.B$$21_$21_ = (dIP$0,l$1,n$2)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_,n$2,0))){return H.a1(H.J$failJ,H.s("Prelude.!!: negative index"));}const go$3=(p4_1,p4_2)=>{for(;;){const ds$5=p4_1,ds$6=p4_2;const wild$7=H.e(ds$5);if(wild$7.t===0){return H.a1(H.J$failJ,H.s("Prelude.!!: index too large"));}const x$8=wild$7.a[0];const r$9=wild$7.a[1];if(H.e(H.a2(H.e(H.B$$fEqInt).$3d_$3d_,ds$6,0))){return x$8;}const q10_1=r$9,q10_2=H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,ds$6,1));p4_1=q10_1;p4_2=q10_2;continue;}};return H.a2(go$3,l$1,n$2);};
+  H.B$$21_$3f_ = (l$0,n$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_,n$1,0))){return H.n(0);}const go$2=(p3_1,p3_2)=>{for(;;){const ds$4=p3_1,ds$5=p3_2;const wild$6=H.e(ds$4);if(wild$6.t===0){return H.n(0);}const x$7=wild$6.a[0];const r$8=wild$6.a[1];if(H.e(H.a2(H.e(H.B$$fEqInt).$3d_$3d_,ds$5,0))){return H.c(1,[x$7]);}const q9_1=r$8,q9_2=H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,ds$5,1));p3_1=q9_1;p3_2=q9_2;continue;}};return H.a2(go$2,l$0,n$1);};
+  H.B$$25_ = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);const dEq$3=H.t(()=>H.e(H.e(dReal$1).$p2Real).$p1Ord);return (a$4,b$5)=>{if(H.e(H.a2(H.e(dEq$3).$3d_$3d_,b$5,H.t(()=>H.a1(H.e(dNum$2).fromInteger,0))))){return H.a1(H.J$failJ,H.s("Ratio has zero denominator"));}const y$6=H.t(()=>H.a1(H.e(dNum$2).abs,b$5));const x$7=H.t(()=>H.a2(H.e(dNum$2).$2a_,a$4,H.t(()=>H.a1(H.e(dNum$2).signum,b$5))));const g$8=H.t(()=>H.a(H.B$gcd,[dIntegral$0,x$7,y$6]));return H.c(0,[H.e(H.a2(H.e(dIntegral$0).quot,x$7,g$8)),H.e(H.a2(H.e(dIntegral$0).quot,y$6,g$8))]);};};
+  H.B$$26_ = (x$0,f$1)=>H.a1(f$1,x$0);
+  H.B$$26_$26_ = (a$0,b$1)=>{if(H.e(a$0)){return b$1;}return false;};
+  H.B$$2b_$2b_ = (a$0,b$1)=>{const wild$2=H.e(a$0);if(wild$2.t===0){return b$1;}const x$3=wild$2.a[0];const r$4=wild$2.a[1];return H.c(1,[x$3,H.t(()=>H.a2(H.B$$2b_$2b_,r$4,b$1))]);};
+  H.B$$3c_$$3e_ = (dFunctor$0,f$1,m$2)=>H.a2(H.e(dFunctor$0).fmap,f$1,m$2);
+  H.B$$3c_$26_$3e_ = (dFunctor$0,m$1,f$2)=>H.a2(H.e(dFunctor$0).fmap,f$2,m$1);
+  H.B$$3c_$3d_$3c_ = (dMonad$0,g$1,f$2,x$3)=>H.a2(H.e(dMonad$0).$3e_$3e_$3d_,H.t(()=>H.a1(f$2,x$3)),g$1);
+  H.B$$3d_$3c_$3c_ = (dMonad$0,f$1,m$2)=>H.a2(H.e(dMonad$0).$3e_$3e_$3d_,m$2,f$1);
+  H.B$$3e_$3d_$3e_ = (dMonad$0,f$1,g$2,x$3)=>H.a2(H.e(dMonad$0).$3e_$3e_$3d_,H.t(()=>H.a1(f$1,x$3)),g$2);
+  H.B$$5c_$5c_ = (dEq$0,a$1,b$2)=>H.a(H.e(H.B$$fFoldableList).foldl,[H.t(()=>H.a1(H.B$flip,H.t(()=>H.a1(H.B$delete,dEq$0)))),a$1,b$2]);
+  H.B$$5e_ = (dNum$0,dIntegral$1)=>{const dReal$2=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$3=H.t(()=>H.e(dReal$2).$p1Real);const dOrd$4=H.t(()=>H.e(dReal$2).$p2Real);const dEq$5=H.t(()=>H.e(dOrd$4).$p1Ord);return (x$6,n$7)=>{if(H.e(H.a2(H.e(dOrd$4).$3c_,n$7,H.t(()=>H.a1(H.e(dNum$3).fromInteger,0))))){return H.a1(H.J$failJ,H.s("Negative exponent"));}if(H.e(H.a2(H.e(dEq$5).$3d_$3d_,n$7,H.t(()=>H.a1(H.e(dNum$3).fromInteger,0))))){return H.a1(H.e(dNum$0).fromInteger,1);}const dReal$8=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$9=H.t(()=>H.e(dReal$8).$p1Real);const dOrd$10=H.t(()=>H.e(dReal$8).$p2Real);const go$11=(p12_1,p12_2,p12_3)=>{for(;;){const b$13=p12_1,e$14=p12_2,acc$15=p12_3;const acc$16=H.t(()=>(H.e(H.a2(H.B$odd,dIntegral$1,e$14))?H.a2(H.e(dNum$0).$2a_,acc$15,b$13):acc$15));if(H.e(H.a2(H.e(dOrd$10).$3c_$3d_,e$14,H.t(()=>H.a1(H.e(dNum$9).fromInteger,1))))){return acc$16;}const q17_1=H.t(()=>H.a2(H.e(dNum$0).$2a_,b$13,b$13)),q17_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,e$14,H.t(()=>H.a1(H.e(dNum$9).fromInteger,2)))),q17_3=acc$16;p12_1=q17_1;p12_2=q17_2;p12_3=q17_3;continue;}};return H.a(go$11,[x$6,n$7,H.t(()=>H.a1(H.e(dNum$0).fromInteger,1))]);};};
+  H.B$$5e_$5e_ = (dFractional$0,dIntegral$1)=>{const dReal$2=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$3=H.t(()=>H.e(dReal$2).$p1Real);const dOrd$4=H.t(()=>H.e(dReal$2).$p2Real);const dNum$5=H.t(()=>H.e(dFractional$0).$p1Fractional);return (x$6,n$7)=>{if(H.e(H.a2(H.e(dOrd$4).$3e_$3d_,n$7,H.t(()=>H.a1(H.e(dNum$3).fromInteger,0))))){return H.a(H.B$$5e_,[dNum$5,dIntegral$1,x$6,n$7]);}return H.a1(H.e(dFractional$0).recip,H.t(()=>H.a(H.B$$5e_,[dNum$5,dIntegral$1,x$6,H.t(()=>H.a1(H.e(dNum$3).negate,n$7))])));};};
+  H.B$$7c_$7c_ = (a$0,b$1)=>{if(H.e(a$0)){return true;}return b$1;};
+  H.B$$dm$2a_$3e_ = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (a$2,b$3)=>H.a2(H.e(dApplicative$0).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(dFunctor$1).fmap,(ds$4,x$5)=>x$5,a$2)),b$3);};
+  H.B$$dm$2d_ = (dNum$0,a$1,b$2)=>H.a2(H.e(dNum$0).$2b_,a$1,H.t(()=>H.a1(H.e(dNum$0).negate,b$2)));
+  H.B$$dm$2f_ = (dFractional$0)=>{const dNum$1=H.t(()=>H.e(dFractional$0).$p1Fractional);return (a$2,b$3)=>H.a2(H.e(dNum$1).$2a_,a$2,H.t(()=>H.a1(H.e(dFractional$0).recip,b$3)));};
+  H.B$$dm$2f_$3d_ = (dEq$0,a$1,b$2)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,a$1,b$2)));
+  H.B$$dm$3c_ = (dOrd$0,a$1,b$2)=>{const wild$3=H.e(H.a2(H.e(dOrd$0).compare,a$1,b$2));if(wild$3.t===0){return true;}return false;};
+  H.B$$dm$3c_$ = (dFunctor$0,a$1)=>H.a1(H.e(dFunctor$0).fmap,H.t(()=>H.a1(H.B$const,a$1)));
+  H.B$$dm$3c_$2a_ = (dApplicative$0,a$1,b$2)=>H.a(H.e(dApplicative$0).liftA2,[H.B$const,a$1,b$2]);
+  H.B$$dm$3c_$2a_$3e_ = (dApplicative$0)=>H.a1(H.e(dApplicative$0).liftA2,H.B$id);
+  H.B$$dm$3c_$3d_ = (dOrd$0,a$1,b$2)=>{const wild$3=H.e(H.a2(H.e(dOrd$0).compare,a$1,b$2));if(wild$3.t===2){return false;}return true;};
+  H.B$$dm$3d_$3d_ = (dEq$0,a$1,b$2)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dEq$0).$2f_$3d_,a$1,b$2)));
+  H.B$$dm$3e_ = (dOrd$0,a$1,b$2)=>{const wild$3=H.e(H.a2(H.e(dOrd$0).compare,a$1,b$2));if(wild$3.t===2){return true;}return false;};
+  H.B$$dm$3e_$3d_ = (dOrd$0,a$1,b$2)=>{const wild$3=H.e(H.a2(H.e(dOrd$0).compare,a$1,b$2));if(wild$3.t===0){return false;}return true;};
+  H.B$$dm$3e_$3e_ = (dMonad$0,a$1,b$2)=>H.a2(H.e(dMonad$0).$3e_$3e_$3d_,a$1,(ds$3)=>b$2);
+  H.B$$dmceiling = (dRealFrac$0,dIntegral$1)=>{const dReal$2=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$3=H.t(()=>H.e(dReal$2).$p1Real);const dReal$4=H.t(()=>H.e(dRealFrac$0).$p1RealFrac);const dNum$5=H.t(()=>H.e(dReal$4).$p1Real);const dOrd$6=H.t(()=>H.e(dReal$4).$p2Real);return (x$7)=>{const ds$8=H.t(()=>H.a2(H.e(dRealFrac$0).properFraction,dIntegral$1,x$7));const n$12=H.t(()=>(()=>{const wild$9=H.e(ds$8);const n$10=wild$9.a[0];return n$10;})());if(H.e(H.a2(H.e(dOrd$6).$3e_,H.t(()=>(()=>{const wild$13=H.e(ds$8);const r$15=wild$13.a[1];return r$15;})()),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){return H.a2(H.e(dNum$3).$2b_,n$12,H.t(()=>H.a1(H.e(dNum$3).fromInteger,1)));}return n$12;};};
+  H.B$$dmcompare = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (a$2,b$3)=>{if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,a$2,b$3))){return H.n(1);}if(H.e(H.a2(H.e(dOrd$0).$3c_$3d_,a$2,b$3))){return H.n(0);}return H.n(2);};};
+  H.B$$dmelem = (dFoldable$0,dEq$1,x$2,t$3)=>{return H.a(H.B$any,[dFoldable$0,H.t(()=>(()=>{const v$4=H.t(()=>H.e(dEq$1).$3d_$3d_);return (v$5)=>H.a2(v$4,v$5,x$2);})()),t$3]);};
+  H.B$$dmenumFrom = (dEnum$0,a$1)=>H.a2(H.B$map,H.t(()=>H.e(dEnum$0).toEnum),H.t(()=>H.a2(H.B$up,H.t(()=>H.a1(H.e(dEnum$0).fromEnum,a$1)),H.B$maxInt)));
+  H.B$$dmenumFromThen = (dEnum$0,a$1,b$2)=>H.a2(H.B$map,H.t(()=>H.e(dEnum$0).toEnum),H.t(()=>H.a(H.B$steps,[H.t(()=>H.a1(H.e(dEnum$0).fromEnum,a$1)),H.t(()=>H.a1(H.e(dEnum$0).fromEnum,b$2)),H.B$maxInt])));
+  H.B$$dmenumFromThenTo = (dEnum$0,a$1,b$2,c$3)=>H.a2(H.B$map,H.t(()=>H.e(dEnum$0).toEnum),H.t(()=>H.a(H.B$steps,[H.t(()=>H.a1(H.e(dEnum$0).fromEnum,a$1)),H.t(()=>H.a1(H.e(dEnum$0).fromEnum,b$2)),H.t(()=>H.a1(H.e(dEnum$0).fromEnum,c$3))])));
+  H.B$$dmenumFromTo = (dEnum$0,a$1,b$2)=>H.a2(H.B$map,H.t(()=>H.e(dEnum$0).toEnum),H.t(()=>H.a2(H.B$up,H.t(()=>H.a1(H.e(dEnum$0).fromEnum,a$1)),H.t(()=>H.a1(H.e(dEnum$0).fromEnum,b$2)))));
+  H.B$$dmfloor = (dRealFrac$0,dIntegral$1)=>{const dReal$2=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$3=H.t(()=>H.e(dReal$2).$p1Real);const dReal$4=H.t(()=>H.e(dRealFrac$0).$p1RealFrac);const dNum$5=H.t(()=>H.e(dReal$4).$p1Real);const dOrd$6=H.t(()=>H.e(dReal$4).$p2Real);return (x$7)=>{const ds$8=H.t(()=>H.a2(H.e(dRealFrac$0).properFraction,dIntegral$1,x$7));const n$12=H.t(()=>(()=>{const wild$9=H.e(ds$8);const n$10=wild$9.a[0];return n$10;})());if(H.e(H.a2(H.e(dOrd$6).$3c_,H.t(()=>(()=>{const wild$13=H.e(ds$8);const r$15=wild$13.a[1];return r$15;})()),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){return H.a2(H.e(dNum$3).$2d_,n$12,H.t(()=>H.a1(H.e(dNum$3).fromInteger,1)));}return n$12;};};
+  H.B$$dmfold = (dFoldable$0,dMonoid$1)=>H.a2(H.e(dFoldable$0).foldMap,dMonoid$1,H.B$id);
+  H.B$$dmfoldMap = (dFoldable$0,dMonoid$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$1).$p1Monoid);return (f$3)=>H.a2(H.e(dFoldable$0).foldr,(x$4,r$5)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,H.t(()=>H.a1(f$3,x$4)),r$5),H.t(()=>H.e(dMonoid$1).mempty));};
+  H.B$$dmfoldMap$q$q = (dFoldable$0,dMonoid$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$1).$p1Monoid);return (f$3)=>H.a2(H.e(dFoldable$0).foldl$q,(r$4,x$5)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,r$4,H.t(()=>H.a1(f$3,x$5))),H.t(()=>H.e(dMonoid$1).mempty));};
+  H.B$$dmfoldMapS = (dFoldable$0,dMonoid$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$1).$p1Monoid);return (f$3)=>H.a2(H.e(dFoldable$0).foldr,(x$4,r$5)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,H.t(()=>H.a1(f$3,x$4)),r$5),H.t(()=>H.e(dMonoid$1).mempty));};
+  H.B$$dmfoldl = (dFoldable$0,f$1,z$2,t$3)=>H.a(H.B$listFoldlLazy,[f$1,z$2,H.t(()=>H.a1(H.e(dFoldable$0).toList,t$3))]);
+  H.B$$dmfoldl$q = (dFoldable$0,f$1,z$2,t$3)=>H.a(H.B$listFoldl,[f$1,z$2,H.t(()=>H.a1(H.e(dFoldable$0).toList,t$3))]);
+  H.B$$dmfoldl1 = (dFoldable$0,f$1,t$2)=>{const wild$3=H.e(H.a1(H.e(dFoldable$0).toList,t$2));if(wild$3.t===0){return H.a1(H.J$failJ,H.s("foldl1: empty structure"));}const x$4=wild$3.a[0];const r$5=wild$3.a[1];return H.a(H.B$listFoldlLazy,[f$1,x$4,r$5]);};
+  H.B$$dmfoldr = (dFoldable$0,f$1,z$2,t$3)=>H.a2(H.B$appEndo,H.t(()=>H.a(H.e(dFoldable$0).foldMap,[H.B$$fMonoidEndo,(x$4)=>H.a1(f$1,x$4),t$3])),z$2);
+  H.B$$dmfoldr$q = (dFoldable$0,f$1,z$2,t$3)=>H.a(H.B$list_foldr,[f$1,z$2,H.t(()=>H.a1(H.e(dFoldable$0).toList,t$3))]);
+  H.B$$dmfoldr1 = (dFoldable$0,f$1,t$2)=>{const eta$3=H.t(()=>H.a1(H.e(dFoldable$0).toList,t$2));const go$4=(ds$5)=>{const wild$6=H.e(ds$5);if(wild$6.t===0){return H.a1(H.J$failJ,H.s("foldr1: empty structure"));}const x$7=wild$6.a[0];const ds$8=wild$6.a[1];const wild$9=H.e(ds$8);if(wild$9.t===0){return x$7;}return H.a2(f$1,x$7,H.t(()=>H.a1(go$4,ds$8)));};return H.a1(go$4,eta$3);};
+  H.B$$dmlength = (dFoldable$0,t$1)=>H.a1(H.B$list_length,H.t(()=>H.a1(H.e(dFoldable$0).toList,t$1)));
+  H.B$$dmliftA2 = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (f$2,a$3,b$4)=>H.a2(H.e(dApplicative$0).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(dFunctor$1).fmap,f$2,a$3)),b$4);};
+  H.B$$dmmany = (dAlternative$0)=>{const dApplicative$1=H.t(()=>H.e(dAlternative$0).$p1Alternative);return (v$2)=>H.a2(H.e(dAlternative$0).$3c_$7c_$3e_,H.t(()=>H.a1(H.e(dAlternative$0).some,v$2)),H.t(()=>H.a1(H.e(dApplicative$1).pure,H.n(0))));};
+  H.B$$dmmapM = (dTraversable$0,dMonad$1)=>H.a1(H.e(dTraversable$0).traverse,H.t(()=>H.e(dMonad$1).$p1Monad));
+  H.B$$dmmappend = (dMonoid$0)=>H.e(H.e(dMonoid$0).$p1Monoid).$3c_$3e_;
+  H.B$$dmmax = (dOrd$0,a$1,b$2)=>{if(H.e(H.a2(H.e(dOrd$0).$3c_$3d_,a$1,b$2))){return b$2;}return a$1;};
+  H.B$$dmmaximum = (dFoldable$0,dOrd$1,t$2)=>{const wild$3=H.e(H.a1(H.e(dFoldable$0).toList,t$2));if(wild$3.t===0){return H.a1(H.J$failJ,H.s("maximum: empty structure"));}const x$4=wild$3.a[0];const r$5=wild$3.a[1];return H.a(H.B$listFoldl,[H.t(()=>H.e(dOrd$1).max),x$4,r$5]);};
+  H.B$$dmmconcat = (dMonoid$0)=>H.a2(H.B$list_foldr,H.t(()=>H.e(H.e(dMonoid$0).$p1Monoid).$3c_$3e_),H.t(()=>H.e(dMonoid$0).mempty));
+  H.B$$dmmempty = (dMonoid$0)=>H.a1(H.e(dMonoid$0).mconcat,H.n(0));
+  H.B$$dmmin = (dOrd$0,a$1,b$2)=>{if(H.e(H.a2(H.e(dOrd$0).$3c_$3d_,a$1,b$2))){return a$1;}return b$2;};
+  H.B$$dmminimum = (dFoldable$0,dOrd$1,t$2)=>{const wild$3=H.e(H.a1(H.e(dFoldable$0).toList,t$2));if(wild$3.t===0){return H.a1(H.J$failJ,H.s("minimum: empty structure"));}const x$4=wild$3.a[0];const r$5=wild$3.a[1];return H.a(H.B$listFoldl,[H.t(()=>H.e(dOrd$1).min),x$4,r$5]);};
+  H.B$$dmmplus = (dMonadPlus$0)=>H.e(H.e(dMonadPlus$0).$p1MonadPlus).$3c_$7c_$3e_;
+  H.B$$dmmzero = (dMonadPlus$0)=>H.e(H.e(dMonadPlus$0).$p1MonadPlus).empty;
+  H.B$$dmnegate = (dNum$0,a$1)=>H.a2(H.e(dNum$0).$2d_,H.t(()=>H.a1(H.e(dNum$0).fromInteger,0)),a$1);
+  H.B$$dmnull = (dFoldable$0)=>H.a2(H.e(dFoldable$0).foldr,(ds$1,ds$2)=>false,true);
+  H.B$$dmpred = (dEnum$0,a$1)=>H.a1(H.e(dEnum$0).toEnum,H.t(()=>H.a2(H.J$subInt,H.t(()=>H.a1(H.e(dEnum$0).fromEnum,a$1)),1)));
+  H.B$$dmproduct = (dFoldable$0,dNum$1,t$2)=>H.a(H.B$listFoldl,[H.t(()=>H.e(dNum$1).$2a_),H.t(()=>H.a1(H.e(dNum$1).fromInteger,1)),H.t(()=>H.a1(H.e(dFoldable$0).toList,t$2))]);
+  H.B$$dmrecip = (dFractional$0)=>{const dNum$1=H.t(()=>H.e(dFractional$0).$p1Fractional);return (a$2)=>H.a2(H.e(dFractional$0).$2f_,H.t(()=>H.a1(H.e(dNum$1).fromInteger,1)),a$2);};
+  H.B$$dmreturn = (dMonad$0)=>H.e(H.e(dMonad$0).$p1Monad).pure;
+  H.B$$dmround = (dRealFrac$0,dIntegral$1)=>{const dReal$2=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$3=H.t(()=>H.e(dReal$2).$p1Real);const dFractional$4=H.t(()=>H.e(dRealFrac$0).$p2RealFrac);const dReal$5=H.t(()=>H.e(dRealFrac$0).$p1RealFrac);const dNum$6=H.t(()=>H.e(dReal$5).$p1Real);const dOrd$7=H.t(()=>H.e(dReal$5).$p2Real);return (x$8)=>{const ds$9=H.t(()=>H.a2(H.e(dRealFrac$0).properFraction,dIntegral$1,x$8));const n$13=H.t(()=>(()=>{const wild$10=H.e(ds$9);const n$11=wild$10.a[0];return n$11;})());const r$17=H.t(()=>(()=>{const wild$14=H.e(ds$9);const r$16=wild$14.a[1];return r$16;})());const m$18=H.t(()=>(H.e(H.a2(H.e(dOrd$7).$3c_,r$17,H.t(()=>H.a1(H.e(dNum$6).fromInteger,0))))?H.a2(H.e(dNum$3).$2d_,n$13,H.t(()=>H.a1(H.e(dNum$3).fromInteger,1))):H.a2(H.e(dNum$3).$2b_,n$13,H.t(()=>H.a1(H.e(dNum$3).fromInteger,1)))));const d$19=H.t(()=>H.a2(H.e(dNum$6).$2d_,H.t(()=>H.a1(H.e(dNum$6).abs,r$17)),H.t(()=>H.a1(H.e(dFractional$4).fromRational,H.t(()=>H.c(0,[1,2]))))));if(H.e(H.a2(H.e(dOrd$7).$3c_,d$19,H.t(()=>H.a1(H.e(dNum$6).fromInteger,0))))){return n$13;}if(H.e(H.a2(H.e(dOrd$7).$3e_,d$19,H.t(()=>H.a1(H.e(dNum$6).fromInteger,0))))){return m$18;}if(H.e(H.a2(H.B$even,dIntegral$1,n$13))){return n$13;}return m$18;};};
+  H.B$$dmsconcat = (dSemigroup$0,ds$1)=>{const wild$2=H.e(ds$1);const a$3=wild$2.a[0];const l$4=wild$2.a[1];const go$5=(x$6,ds$7)=>{const wild$8=H.e(ds$7);if(wild$8.t===0){return x$6;}const y$9=wild$8.a[0];const r$10=wild$8.a[1];return H.a2(H.e(dSemigroup$0).$3c_$3e_,x$6,H.t(()=>H.a2(go$5,y$9,r$10)));};return H.a2(go$5,a$3,l$4);};
+  H.B$$dmsequence = (dTraversable$0,dMonad$1)=>H.a2(H.e(dTraversable$0).traverse,H.t(()=>H.e(dMonad$1).$p1Monad),H.B$id);
+  H.B$$dmsequenceA = (dTraversable$0,dApplicative$1)=>H.a2(H.e(dTraversable$0).traverse,dApplicative$1,H.B$id);
+  H.B$$dmshow = (dShow$0,x$1)=>H.a(H.e(dShow$0).showsPrec,[0,x$1,H.n(0)]);
+  H.B$$dmshowList = (dShow$0)=>H.a1(H.B$showList__,H.t(()=>H.a1(H.B$shows,dShow$0)));
+  H.B$$dmshowsPrec = (dShow$0,ds$1,x$2,s$3)=>H.a2(H.B$$2b_$2b_,H.t(()=>H.a1(H.e(dShow$0).show,x$2)),s$3);
+  H.B$$dmsome = (dAlternative$0)=>{const dApplicative$1=H.t(()=>H.e(dAlternative$0).$p1Alternative);return (v$2)=>H.a(H.e(dApplicative$1).liftA2,[(ds$3,ds$4)=>H.c(1,[ds$3,ds$4]),v$2,H.t(()=>H.a1(H.e(dAlternative$0).many,v$2))]);};
+  H.B$$dmstimes = (dIntegral$0,dSemigroup$1)=>{const dReal$2=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$3=H.t(()=>H.e(dReal$2).$p1Real);const dOrd$4=H.t(()=>H.e(dReal$2).$p2Real);return (n$5,a$6)=>{if(H.e(H.a2(H.e(dOrd$4).$3c_$3d_,n$5,H.t(()=>H.a1(H.e(dNum$3).fromInteger,1))))){return a$6;}return H.a2(H.e(dSemigroup$1).$3c_$3e_,a$6,H.t(()=>H.a(H.e(dSemigroup$1).stimes,[dIntegral$0,H.t(()=>H.a2(H.e(dNum$3).$2d_,n$5,H.t(()=>H.a1(H.e(dNum$3).fromInteger,1)))),a$6])));};};
+  H.B$$dmsucc = (dEnum$0,a$1)=>H.a1(H.e(dEnum$0).toEnum,H.t(()=>H.a2(H.J$addInt,H.t(()=>H.a1(H.e(dEnum$0).fromEnum,a$1)),1)));
+  H.B$$dmsum = (dFoldable$0,dNum$1,t$2)=>H.a(H.B$listFoldl,[H.t(()=>H.e(dNum$1).$2b_),H.t(()=>H.a1(H.e(dNum$1).fromInteger,0)),H.t(()=>H.a1(H.e(dFoldable$0).toList,t$2))]);
+  H.B$$dmtoList = (dFoldable$0)=>H.a2(H.e(dFoldable$0).foldr,(ds$1,ds$2)=>H.c(1,[ds$1,ds$2]),H.n(0));
+  H.B$$dmtraverse = (dTraversable$0,dApplicative$1)=>{const dFunctor$2=H.t(()=>H.e(dTraversable$0).$p1Traversable);return (f$3,t$4)=>H.a2(H.e(dTraversable$0).sequenceA,dApplicative$1,H.t(()=>H.a2(H.e(dFunctor$2).fmap,f$3,t$4)));};
+  H.B$$dmtruncate = (dRealFrac$0,dIntegral$1,x$2)=>H.a1(H.B$fst,H.t(()=>H.a2(H.e(dRealFrac$0).properFraction,dIntegral$1,x$2)));
+  H.B$$fAlternativeList = H.t(()=>({$p1Alternative:H.B$$fApplicativeList,empty:H.n(0),$3c_$7c_$3e_:H.B$LynRtBase$$c$3c_$7c_$3e_$1,some:H.B$LynRtBase$$csome,many:H.B$LynRtBase$$cmany}));
+  H.B$$fAlternativeMaybe = H.t(()=>({$p1Alternative:H.B$$fApplicativeMaybe,empty:H.n(0),$3c_$7c_$3e_:H.B$LynRtBase$$c$3c_$7c_$3e_,some:H.B$LynRtBase$$csome$1,many:H.B$LynRtBase$$cmany$1}));
+  H.B$$fApplicativeEither = H.t(()=>({$p1Applicative:H.B$$fFunctorEither,pure:H.B$LynRtBase$$cpure$5,$3c_$2a_$3e_:H.B$LynRtBase$$c$3c_$2a_$3e_$4,liftA2:H.B$LynRtBase$$cliftA2$4,$2a_$3e_:H.B$LynRtBase$$c$2a_$3e_$4,$3c_$2a_:H.B$LynRtBase$$c$3c_$2a_$4}));
+  H.B$$fApplicativeFun = H.t(()=>({$p1Applicative:H.B$$fFunctorFun,pure:H.B$LynRtBase$$cpure$1,$3c_$2a_$3e_:H.B$LynRtBase$$c$3c_$2a_$3e_$1,liftA2:H.B$LynRtBase$$cliftA2$1,$2a_$3e_:H.B$LynRtBase$$c$2a_$3e_$1,$3c_$2a_:H.B$LynRtBase$$c$3c_$2a_$1}));
+  H.B$$fApplicativeIO = H.t(()=>({$p1Applicative:H.B$$fFunctorIO,pure:H.B$LynRtBase$$cpure$2,$3c_$2a_$3e_:H.B$LynRtBase$$c$3c_$2a_$3e_$2,liftA2:H.B$LynRtBase$$cliftA2$2,$2a_$3e_:H.B$LynRtBase$$c$2a_$3e_$2,$3c_$2a_:H.B$LynRtBase$$c$3c_$2a_$2}));
+  H.B$$fApplicativeIdentity = H.t(()=>({$p1Applicative:H.B$$fFunctorIdentity,pure:H.B$LynRtBase$$cpure$3,$3c_$2a_$3e_:H.B$LynRtBase$$c$3c_$2a_$3e_$3,liftA2:H.B$LynRtBase$$cliftA2$3,$2a_$3e_:H.B$LynRtBase$$c$2a_$3e_$3,$3c_$2a_:H.B$LynRtBase$$c$3c_$2a_$3}));
+  H.B$$fApplicativeList = H.t(()=>({$p1Applicative:H.B$$fFunctorList,pure:H.B$LynRtBase$$cpure,$3c_$2a_$3e_:H.B$LynRtBase$$c$3c_$2a_$3e_,liftA2:H.B$LynRtBase$$cliftA2,$2a_$3e_:H.B$LynRtBase$$c$2a_$3e_,$3c_$2a_:H.B$LynRtBase$$c$3c_$2a_}));
+  H.B$$fApplicativeMaybe = H.t(()=>({$p1Applicative:H.B$$fFunctorMaybe,pure:H.B$LynRtBase$$cpure$4,$3c_$2a_$3e_:H.B$LynRtBase$$c$3c_$2a_$3e_$5,liftA2:H.B$LynRtBase$$cliftA2$5,$2a_$3e_:H.B$LynRtBase$$c$2a_$3e_$5,$3c_$2a_:H.B$LynRtBase$$c$3c_$2a_$5}));
+  H.B$$fBoundedBool = H.t(()=>({minBound:false,maxBound:true}));
+  H.B$$fBoundedChar = H.t(()=>({minBound:H.B$LynRtBase$$cminBound,maxBound:H.B$LynRtBase$$cmaxBound}));
+  H.B$$fBoundedInt = H.t(()=>({minBound:H.B$minInt,maxBound:H.B$maxInt}));
+  H.B$$fBoundedOrdering = H.t(()=>({minBound:H.n(0),maxBound:H.n(2)}));
+  H.B$$fBoundedTuple2 = (dBounded$0,dBounded$1)=>({minBound:H.t(()=>H.a2(H.B$LynRtTypes$$cminBound,dBounded$0,dBounded$1)),maxBound:H.t(()=>H.a2(H.B$LynRtTypes$$cmaxBound,dBounded$0,dBounded$1))});
+  H.B$$fBoundedTuple3 = (dBounded$0,dBounded$1,dBounded$2)=>({minBound:H.t(()=>H.a(H.B$LynRtTypes$$cminBound$1,[dBounded$0,dBounded$1,dBounded$2])),maxBound:H.t(()=>H.a(H.B$LynRtTypes$$cmaxBound$1,[dBounded$0,dBounded$1,dBounded$2]))});
+  H.B$$fBoundedUnit = H.t(()=>({minBound:H.n(0),maxBound:H.n(0)}));
+  H.B$$fEnumBool = H.t(()=>({succ:H.B$LynRtBase$$csucc$4,pred:H.B$LynRtBase$$cpred$4,toEnum:H.B$LynRtBase$$ctoEnum$4,fromEnum:H.B$LynRtBase$$cfromEnum$4,enumFrom:H.B$LynRtBase$$cenumFrom$1,enumFromThen:H.B$LynRtBase$$cenumFromThen$2,enumFromTo:H.B$LynRtBase$$cenumFromTo$3,enumFromThenTo:H.B$LynRtBase$$cenumFromThenTo}));
+  H.B$$fEnumChar = H.t(()=>({succ:H.B$LynRtBase$$csucc$3,pred:H.B$LynRtBase$$cpred$3,toEnum:H.B$LynRtBase$$ctoEnum$3,fromEnum:H.B$LynRtBase$$cfromEnum$3,enumFrom:H.B$LynRtBase$$cenumFrom$2,enumFromThen:H.B$LynRtBase$$cenumFromThen$3,enumFromTo:H.B$LynRtBase$$cenumFromTo,enumFromThenTo:H.B$LynRtBase$$cenumFromThenTo$1}));
+  H.B$$fEnumDouble = H.t(()=>({succ:H.B$LynRtBase$$csucc$2,pred:H.B$LynRtBase$$cpred$2,toEnum:H.B$LynRtBase$$ctoEnum$2,fromEnum:H.B$LynRtBase$$cfromEnum$2,enumFrom:H.B$LynRtBase$$cenumFrom,enumFromThen:H.B$LynRtBase$$cenumFromThen$1,enumFromTo:H.B$LynRtBase$$cenumFromTo$4,enumFromThenTo:H.B$LynRtBase$$cenumFromThenTo$4}));
+  H.B$$fEnumInt = H.t(()=>({succ:H.B$LynRtBase$$csucc,pred:H.B$LynRtBase$$cpred,toEnum:H.B$LynRtBase$$ctoEnum,fromEnum:H.B$LynRtBase$$cfromEnum,enumFrom:H.B$LynRtBase$$cenumFrom$3,enumFromThen:H.B$LynRtBase$$cenumFromThen$4,enumFromTo:H.B$LynRtBase$$cenumFromTo$1,enumFromThenTo:H.B$LynRtBase$$cenumFromThenTo$2}));
+  H.B$$fEnumInteger = H.t(()=>({succ:H.B$LynRtBase$$csucc$1,pred:H.B$LynRtBase$$cpred$1,toEnum:H.B$LynRtBase$$ctoEnum$1,fromEnum:H.B$LynRtBase$$cfromEnum$1,enumFrom:H.B$LynRtBase$$cenumFrom$4,enumFromThen:H.B$LynRtBase$$cenumFromThen,enumFromTo:H.B$LynRtBase$$cenumFromTo$2,enumFromThenTo:H.B$LynRtBase$$cenumFromThenTo$3}));
+  H.B$$fEnumOrdering = H.t(()=>({succ:H.B$LynRtTypes$$csucc,pred:H.B$LynRtTypes$$cpred,toEnum:H.B$LynRtTypes$$ctoEnum,fromEnum:H.B$LynRtTypes$$cfromEnum,enumFrom:H.B$LynRtTypes$$cenumFrom,enumFromThen:H.B$LynRtTypes$$cenumFromThen,enumFromTo:H.B$LynRtTypes$$cenumFromTo,enumFromThenTo:H.B$LynRtTypes$$cenumFromThenTo}));
+  H.B$$fEqBool = H.t(()=>({$3d_$3d_:H.B$LynRtBase$$c$3d_$3d_$4,$2f_$3d_:H.B$LynRtBase$$c$2f_$3d_$4}));
+  H.B$$fEqChar = H.t(()=>({$3d_$3d_:H.B$LynRtBase$$c$3d_$3d_$3,$2f_$3d_:H.B$LynRtBase$$c$2f_$3d_$3}));
+  H.B$$fEqDouble = H.t(()=>({$3d_$3d_:H.B$LynRtBase$$c$3d_$3d_$2,$2f_$3d_:H.B$LynRtBase$$c$2f_$3d_$2}));
+  H.B$$fEqDown = (dEq$0)=>({$3d_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3d_$3d_$7,dEq$0)),$2f_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$2f_$3d_$7,dEq$0))});
+  H.B$$fEqEither = (dEq$0,dEq$1)=>({$3d_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3d_$3d_$1,dEq$0,dEq$1)),$2f_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$2f_$3d_$1,dEq$0,dEq$1))});
+  H.B$$fEqInt = H.t(()=>({$3d_$3d_:H.B$LynRtBase$$c$3d_$3d_,$2f_$3d_:H.B$LynRtBase$$c$2f_$3d_}));
+  H.B$$fEqInt64 = H.t(()=>({$3d_$3d_:H.B$LynRtBase$$c$3d_$3d_$5,$2f_$3d_:H.B$LynRtBase$$c$2f_$3d_$5}));
+  H.B$$fEqInteger = H.t(()=>({$3d_$3d_:H.B$LynRtBase$$c$3d_$3d_$1,$2f_$3d_:H.B$LynRtBase$$c$2f_$3d_$1}));
+  H.B$$fEqList = (dEq$0)=>({$3d_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3d_$3d_$9,dEq$0)),$2f_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$2f_$3d_$9,dEq$0))});
+  H.B$$fEqMaybe = (dEq$0)=>({$3d_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3d_$3d_,dEq$0)),$2f_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$2f_$3d_,dEq$0))});
+  H.B$$fEqNonEmpty = (dEq$0)=>({$3d_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3d_$3d_$8,dEq$0)),$2f_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$2f_$3d_$8,dEq$0))});
+  H.B$$fEqOrdering = H.t(()=>({$3d_$3d_:H.B$LynRtTypes$$c$3d_$3d_$2,$2f_$3d_:H.B$LynRtTypes$$c$2f_$3d_$2}));
+  H.B$$fEqRatio = (dEq$0)=>({$3d_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3d_$3d_$8,dEq$0)),$2f_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$2f_$3d_$8,dEq$0))});
+  H.B$$fEqTuple2 = (dEq$0,dEq$1)=>({$3d_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3d_$3d_$4,dEq$0,dEq$1)),$2f_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$2f_$3d_$4,dEq$0,dEq$1))});
+  H.B$$fEqTuple3 = (dEq$0,dEq$1,dEq$2)=>({$3d_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3d_$3d_$5,[dEq$0,dEq$1,dEq$2])),$2f_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$2f_$3d_$5,[dEq$0,dEq$1,dEq$2]))});
+  H.B$$fEqTuple4 = (dEq$0,dEq$1,dEq$2,dEq$3)=>({$3d_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3d_$3d_$6,[dEq$0,dEq$1,dEq$2,dEq$3])),$2f_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$2f_$3d_$6,[dEq$0,dEq$1,dEq$2,dEq$3]))});
+  H.B$$fEqTuple5 = (dEq$0,dEq$1,dEq$2,dEq$3,dEq$4)=>({$3d_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3d_$3d_$7,[dEq$0,dEq$1,dEq$2,dEq$3,dEq$4])),$2f_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$2f_$3d_$7,[dEq$0,dEq$1,dEq$2,dEq$3,dEq$4]))});
+  H.B$$fEqUnit = H.t(()=>({$3d_$3d_:H.B$LynRtTypes$$c$3d_$3d_$3,$2f_$3d_:H.B$LynRtTypes$$c$2f_$3d_$3}));
+  H.B$$fFloatingDouble = H.t(()=>({$p1Floating:H.B$$fFractionalDouble,pi:H.B$LynRtBase$$cpi,exp:H.B$LynRtBase$$cexp,log:H.B$LynRtBase$$clog,sqrt:H.B$LynRtBase$$csqrt,$2a_$2a_:H.B$LynRtBase$$c$2a_$2a_,logBase:H.B$LynRtBase$$clogBase,sin:H.B$LynRtBase$$csin,cos:H.B$LynRtBase$$ccos,tan:H.B$LynRtBase$$ctan,asin:H.B$LynRtBase$$casin,acos:H.B$LynRtBase$$cacos,atan:H.B$LynRtBase$$catan,sinh:H.B$LynRtBase$$csinh,cosh:H.B$LynRtBase$$ccosh,tanh:H.B$LynRtBase$$ctanh,asinh:H.B$LynRtBase$$casinh,acosh:H.B$LynRtBase$$cacosh,atanh:H.B$LynRtBase$$catanh,log1p:H.B$LynRtBase$$clog1p,expm1:H.B$LynRtBase$$cexpm1,log1pexp:H.B$LynRtBase$$clog1pexp,log1mexp:H.B$LynRtBase$$clog1mexp}));
+  H.B$$fFoldableEither = H.t(()=>({fold:H.B$LynRtTypes$$cfold$1,foldMap:H.B$LynRtTypes$$cfoldMap$2,foldMap$q:H.B$LynRtTypes$$cfoldMap$3,foldr:H.B$LynRtTypes$$cfoldr$2,foldr$q:H.B$LynRtTypes$$cfoldr$3,foldl:H.B$LynRtTypes$$cfoldl$3,foldl$q:H.B$LynRtTypes$$cfoldl$2,foldr1:H.B$LynRtTypes$$cfoldr1$1,foldl1:H.B$LynRtTypes$$cfoldl1$1,toList:H.B$LynRtTypes$$ctoList$1,null:H.B$LynRtTypes$$cnull$1,length:H.B$LynRtTypes$$clength$1,elem:H.B$LynRtTypes$$celem$1,maximum:H.B$LynRtTypes$$cmaximum$1,minimum:H.B$LynRtTypes$$cminimum$1,sum:H.B$LynRtTypes$$csum$1,product:H.B$LynRtTypes$$cproduct$1}));
+  H.B$$fFoldableList = H.t(()=>({fold:H.B$LynRtBase$$cfold,foldMap:H.B$LynRtBase$$cfoldMap,foldMap$q:H.B$LynRtBase$$cfoldMap$1,foldr:H.B$LynRtBase$$cfoldr,foldr$q:H.B$LynRtBase$$cfoldr$1,foldl:H.B$LynRtBase$$cfoldl$1,foldl$q:H.B$LynRtBase$$cfoldl,foldr1:H.B$LynRtBase$$cfoldr1,foldl1:H.B$LynRtBase$$cfoldl1,toList:H.B$LynRtBase$$ctoList,null:H.B$LynRtBase$$cnull,length:H.B$LynRtBase$$clength,elem:H.B$LynRtBase$$celem,maximum:H.B$LynRtBase$$cmaximum,minimum:H.B$LynRtBase$$cminimum,sum:H.B$LynRtBase$$csum,product:H.B$LynRtBase$$cproduct}));
+  H.B$$fFoldableMaybe = H.t(()=>({fold:H.B$LynRtTypes$$cfold,foldMap:H.B$LynRtTypes$$cfoldMap,foldMap$q:H.B$LynRtTypes$$cfoldMap$1,foldr:H.B$LynRtTypes$$cfoldr,foldr$q:H.B$LynRtTypes$$cfoldr$1,foldl:H.B$LynRtTypes$$cfoldl$1,foldl$q:H.B$LynRtTypes$$cfoldl,foldr1:H.B$LynRtTypes$$cfoldr1,foldl1:H.B$LynRtTypes$$cfoldl1,toList:H.B$LynRtTypes$$ctoList,null:H.B$LynRtTypes$$cnull,length:H.B$LynRtTypes$$clength,elem:H.B$LynRtTypes$$celem,maximum:H.B$LynRtTypes$$cmaximum,minimum:H.B$LynRtTypes$$cminimum,sum:H.B$LynRtTypes$$csum,product:H.B$LynRtTypes$$cproduct}));
+  H.B$$fFoldableNonEmpty = H.t(()=>({fold:H.B$LynRtTypes$$cfold$3,foldMap:H.B$LynRtTypes$$cfoldMap$6,foldMap$q:H.B$LynRtTypes$$cfoldMap$7,foldr:H.B$LynRtTypes$$cfoldr$6,foldr$q:H.B$LynRtTypes$$cfoldr$7,foldl:H.B$LynRtTypes$$cfoldl$7,foldl$q:H.B$LynRtTypes$$cfoldl$6,foldr1:H.B$LynRtTypes$$cfoldr1$3,foldl1:H.B$LynRtTypes$$cfoldl1$3,toList:H.B$LynRtTypes$$ctoList$3,null:H.B$LynRtTypes$$cnull$3,length:H.B$LynRtTypes$$clength$3,elem:H.B$LynRtTypes$$celem$3,maximum:H.B$LynRtTypes$$cmaximum$3,minimum:H.B$LynRtTypes$$cminimum$3,sum:H.B$LynRtTypes$$csum$3,product:H.B$LynRtTypes$$cproduct$3}));
+  H.B$$fFoldableTuple2 = H.t(()=>({fold:H.B$LynRtTypes$$cfold$2,foldMap:H.B$LynRtTypes$$cfoldMap$4,foldMap$q:H.B$LynRtTypes$$cfoldMap$5,foldr:H.B$LynRtTypes$$cfoldr$4,foldr$q:H.B$LynRtTypes$$cfoldr$5,foldl:H.B$LynRtTypes$$cfoldl$5,foldl$q:H.B$LynRtTypes$$cfoldl$4,foldr1:H.B$LynRtTypes$$cfoldr1$2,foldl1:H.B$LynRtTypes$$cfoldl1$2,toList:H.B$LynRtTypes$$ctoList$2,null:H.B$LynRtTypes$$cnull$2,length:H.B$LynRtTypes$$clength$2,elem:H.B$LynRtTypes$$celem$2,maximum:H.B$LynRtTypes$$cmaximum$2,minimum:H.B$LynRtTypes$$cminimum$2,sum:H.B$LynRtTypes$$csum$2,product:H.B$LynRtTypes$$cproduct$2}));
+  H.B$$fFractionalDouble = H.t(()=>({$p1Fractional:H.B$$fNumDouble,$2f_:H.B$LynRtBase$$c$2f_,recip:H.B$LynRtBase$$crecip,fromRational:H.B$LynRtBase$$cfromRational}));
+  H.B$$fFractionalRatio = (dIntegral$0)=>({$p1Fractional:H.t(()=>H.a1(H.B$$fNumRatio,dIntegral$0)),$2f_:H.t(()=>H.a1(H.B$LynRtBase$$c$2f_$1,dIntegral$0)),recip:H.t(()=>H.a1(H.B$LynRtBase$$crecip$1,dIntegral$0)),fromRational:H.t(()=>H.a1(H.B$LynRtBase$$cfromRational$1,dIntegral$0))});
+  H.B$$fFunctorEither = H.t(()=>({fmap:H.B$LynRtTypes$$cfmap$1,$3c_$:H.B$LynRtTypes$$c$3c_$$1}));
+  H.B$$fFunctorFun = H.t(()=>({fmap:H.B$LynRtBase$$cfmap$1,$3c_$:H.B$LynRtBase$$c$3c_$$1}));
+  H.B$$fFunctorIO = H.t(()=>({fmap:H.B$LynRtBase$$cfmap$2,$3c_$:H.B$LynRtBase$$c$3c_$$2}));
+  H.B$$fFunctorIdentity = H.t(()=>({fmap:H.B$LynRtBase$$cfmap$3,$3c_$:H.B$LynRtBase$$c$3c_$$3}));
+  H.B$$fFunctorList = H.t(()=>({fmap:H.B$LynRtBase$$cfmap,$3c_$:H.B$LynRtBase$$c$3c_$}));
+  H.B$$fFunctorMaybe = H.t(()=>({fmap:H.B$LynRtTypes$$cfmap,$3c_$:H.B$LynRtTypes$$c$3c_$}));
+  H.B$$fFunctorNonEmpty = H.t(()=>({fmap:H.B$LynRtTypes$$cfmap$3,$3c_$:H.B$LynRtTypes$$c$3c_$$3}));
+  H.B$$fFunctorTuple2 = H.t(()=>({fmap:H.B$LynRtTypes$$cfmap$2,$3c_$:H.B$LynRtTypes$$c$3c_$$2}));
+  H.B$$fIntegralInt = H.t(()=>({$p1Integral:H.B$$fRealInt,$p2Integral:H.B$$fEnumInt,quot:H.B$LynRtBase$$cquot,rem:H.B$LynRtBase$$crem,div:H.B$LynRtBase$$cdiv,mod:H.B$LynRtBase$$cmod,quotRem:H.B$LynRtBase$$cquotRem$1,divMod:H.B$LynRtBase$$cdivMod$1,toInteger:H.B$LynRtBase$$ctoInteger}));
+  H.B$$fIntegralInteger = H.t(()=>({$p1Integral:H.B$$fRealInteger,$p2Integral:H.B$$fEnumInteger,quot:H.B$LynRtBase$$cquot$1,rem:H.B$LynRtBase$$crem$1,div:H.B$LynRtBase$$cdiv$1,mod:H.B$LynRtBase$$cmod$1,quotRem:H.B$LynRtBase$$cquotRem,divMod:H.B$LynRtBase$$cdivMod,toInteger:H.B$LynRtBase$$ctoInteger$1}));
+  H.B$$fIsStringList = H.t(()=>H.B$LynRtBase$$cfromString);
+  H.B$$fMonadEither = H.t(()=>({$p1Monad:H.B$$fApplicativeEither,$3e_$3e_$3d_:H.B$LynRtBase$$c$3e_$3e_$3d_$4,$3e_$3e_:H.B$LynRtBase$$c$3e_$3e_$3,return:H.B$LynRtBase$$creturn$3}));
+  H.B$$fMonadFailIO = H.t(()=>({$p1MonadFail:H.B$$fMonadIO,fail:H.B$LynRtBase$$cfail$1}));
+  H.B$$fMonadFailList = H.t(()=>({$p1MonadFail:H.B$$fMonadList,fail:H.B$LynRtBase$$cfail}));
+  H.B$$fMonadFailMaybe = H.t(()=>({$p1MonadFail:H.B$$fMonadMaybe,fail:H.B$LynRtBase$$cfail$2}));
+  H.B$$fMonadFun = H.t(()=>({$p1Monad:H.B$$fApplicativeFun,$3e_$3e_$3d_:H.B$LynRtBase$$c$3e_$3e_$3d_,$3e_$3e_:H.B$LynRtBase$$c$3e_$3e_,return:H.B$LynRtBase$$creturn}));
+  H.B$$fMonadIO = H.t(()=>({$p1Monad:H.B$$fApplicativeIO,$3e_$3e_$3d_:H.B$LynRtBase$$c$3e_$3e_$3d_$1,$3e_$3e_:H.B$LynRtBase$$c$3e_$3e_$1,return:H.B$LynRtBase$$creturn$1}));
+  H.B$$fMonadIOIO = H.t(()=>({$p1MonadIO:H.B$$fMonadIO,liftIO:H.B$LynRtBase$$cliftIO}));
+  H.B$$fMonadIdentity = H.t(()=>({$p1Monad:H.B$$fApplicativeIdentity,$3e_$3e_$3d_:H.B$LynRtBase$$c$3e_$3e_$3d_$2,$3e_$3e_:H.B$LynRtBase$$c$3e_$3e_$2,return:H.B$LynRtBase$$creturn$2}));
+  H.B$$fMonadList = H.t(()=>({$p1Monad:H.B$$fApplicativeList,$3e_$3e_$3d_:H.B$LynRtBase$$c$3e_$3e_$3d_$5,$3e_$3e_:H.B$LynRtBase$$c$3e_$3e_$5,return:H.B$LynRtBase$$creturn$5}));
+  H.B$$fMonadMaybe = H.t(()=>({$p1Monad:H.B$$fApplicativeMaybe,$3e_$3e_$3d_:H.B$LynRtBase$$c$3e_$3e_$3d_$3,$3e_$3e_:H.B$LynRtBase$$c$3e_$3e_$4,return:H.B$LynRtBase$$creturn$4}));
+  H.B$$fMonadPlusList = H.t(()=>({$p1MonadPlus:H.B$$fAlternativeList,$p2MonadPlus:H.B$$fMonadList,mzero:H.B$LynRtBase$$cmzero$1,mplus:H.B$LynRtBase$$cmplus$1}));
+  H.B$$fMonadPlusMaybe = H.t(()=>({$p1MonadPlus:H.B$$fAlternativeMaybe,$p2MonadPlus:H.B$$fMonadMaybe,mzero:H.B$LynRtBase$$cmzero,mplus:H.B$LynRtBase$$cmplus}));
+  H.B$$fMonoidAll = H.t(()=>({$p1Monoid:H.B$$fSemigroupAll,mempty:true,mappend:H.B$LynRtBase$$cmappend$14,mconcat:H.B$LynRtBase$$cmconcat$14}));
+  H.B$$fMonoidAny = H.t(()=>({$p1Monoid:H.B$$fSemigroupAny,mempty:false,mappend:H.B$LynRtBase$$cmappend$15,mconcat:H.B$LynRtBase$$cmconcat$15}));
+  H.B$$fMonoidDual = (dMonoid$0)=>({$p1Monoid:H.t(()=>H.a1(H.B$LynRtBase$$cp1Monoid$1,dMonoid$0)),mempty:H.t(()=>H.e(dMonoid$0).mempty),mappend:H.t(()=>H.a1(H.B$LynRtBase$$cmappend$3,dMonoid$0)),mconcat:H.t(()=>H.a1(H.B$LynRtBase$$cmconcat$3,dMonoid$0))});
+  H.B$$fMonoidEndo = H.t(()=>({$p1Monoid:H.B$$fSemigroupEndo,mempty:H.B$LynRtBase$$cmempty$2,mappend:H.B$LynRtBase$$cmappend$2,mconcat:H.B$LynRtBase$$cmconcat$2}));
+  H.B$$fMonoidFirst = H.t(()=>({$p1Monoid:H.B$$fSemigroupFirst,mempty:H.n(0),mappend:H.B$LynRtBase$$cmappend$6,mconcat:H.B$LynRtBase$$cmconcat$6}));
+  H.B$$fMonoidFun = (dMonoid$0)=>({$p1Monoid:H.t(()=>H.a1(H.B$LynRtBase$$cp1Monoid,dMonoid$0)),mempty:H.t(()=>H.a1(H.B$LynRtBase$$cmempty,dMonoid$0)),mappend:H.t(()=>H.a1(H.B$LynRtBase$$cmappend,dMonoid$0)),mconcat:H.t(()=>H.a1(H.B$LynRtBase$$cmconcat,dMonoid$0))});
+  H.B$$fMonoidLast = H.t(()=>({$p1Monoid:H.B$$fSemigroupLast,mempty:H.n(0),mappend:H.B$LynRtBase$$cmappend$7,mconcat:H.B$LynRtBase$$cmconcat$7}));
+  H.B$$fMonoidList = H.t(()=>({$p1Monoid:H.B$$fSemigroupList,mempty:H.n(0),mappend:H.B$LynRtBase$$cmappend$16,mconcat:H.B$LynRtBase$$cmconcat$16}));
+  H.B$$fMonoidMax = (dOrd$0)=>({$p1Monoid:H.t(()=>H.a1(H.B$$fSemigroupMax,dOrd$0)),mempty:H.t(()=>H.a1(H.B$LynRtBase$$cmempty$5,dOrd$0)),mappend:H.t(()=>H.a1(H.B$LynRtBase$$cmappend$8,dOrd$0)),mconcat:H.t(()=>H.a1(H.B$LynRtBase$$cmconcat$8,dOrd$0))});
+  H.B$$fMonoidMaybe = (dSemigroup$0)=>({$p1Monoid:H.t(()=>H.a1(H.B$$fSemigroupMaybe,dSemigroup$0)),mempty:H.t(()=>H.a1(H.B$LynRtBase$$cmempty$8,dSemigroup$0)),mappend:H.t(()=>H.a1(H.B$LynRtBase$$cmappend$12,dSemigroup$0)),mconcat:H.t(()=>H.a1(H.B$LynRtBase$$cmconcat$12,dSemigroup$0))});
+  H.B$$fMonoidMin = (dOrd$0)=>({$p1Monoid:H.t(()=>H.a1(H.B$$fSemigroupMin,dOrd$0)),mempty:H.t(()=>H.a1(H.B$LynRtBase$$cmempty$6,dOrd$0)),mappend:H.t(()=>H.a1(H.B$LynRtBase$$cmappend$9,dOrd$0)),mconcat:H.t(()=>H.a1(H.B$LynRtBase$$cmconcat$9,dOrd$0))});
+  H.B$$fMonoidOrdering = H.t(()=>({$p1Monoid:H.B$$fSemigroupOrdering,mempty:H.n(1),mappend:H.B$LynRtBase$$cmappend$13,mconcat:H.B$LynRtBase$$cmconcat$13}));
+  H.B$$fMonoidProduct = (dNum$0)=>({$p1Monoid:H.t(()=>H.a1(H.B$$fSemigroupProduct,dNum$0)),mempty:H.t(()=>H.a1(H.B$LynRtBase$$cmempty$4,dNum$0)),mappend:H.t(()=>H.a1(H.B$LynRtBase$$cmappend$5,dNum$0)),mconcat:H.t(()=>H.a1(H.B$LynRtBase$$cmconcat$5,dNum$0))});
+  H.B$$fMonoidSum = (dNum$0)=>({$p1Monoid:H.t(()=>H.a1(H.B$$fSemigroupSum,dNum$0)),mempty:H.t(()=>H.a1(H.B$LynRtBase$$cmempty$3,dNum$0)),mappend:H.t(()=>H.a1(H.B$LynRtBase$$cmappend$4,dNum$0)),mconcat:H.t(()=>H.a1(H.B$LynRtBase$$cmconcat$4,dNum$0))});
+  H.B$$fMonoidTuple2 = (dMonoid$0,dMonoid$1)=>({$p1Monoid:H.t(()=>H.a2(H.B$LynRtBase$$cp1Monoid$2,dMonoid$0,dMonoid$1)),mempty:H.t(()=>H.a2(H.B$LynRtBase$$cmempty$7,dMonoid$0,dMonoid$1)),mappend:H.t(()=>H.a2(H.B$LynRtBase$$cmappend$11,dMonoid$0,dMonoid$1)),mconcat:H.t(()=>H.a2(H.B$LynRtBase$$cmconcat$11,dMonoid$0,dMonoid$1))});
+  H.B$$fMonoidUnit = H.t(()=>({$p1Monoid:H.B$$fSemigroupUnit,mempty:H.n(0),mappend:H.B$LynRtBase$$cmappend$10,mconcat:H.B$LynRtBase$$cmconcat$10}));
+  H.B$$fNumDouble = H.t(()=>({$2b_:H.B$LynRtBase$$c$2b_$2,$2d_:H.B$LynRtBase$$c$2d_$2,$2a_:H.B$LynRtBase$$c$2a_$2,negate:H.B$LynRtBase$$cnegate$3,abs:H.B$LynRtBase$$cabs$3,signum:H.B$LynRtBase$$csignum$3,fromInteger:H.B$LynRtBase$$cfromInteger$2}));
+  H.B$$fNumInt = H.t(()=>({$2b_:H.B$LynRtBase$$c$2b_,$2d_:H.B$LynRtBase$$c$2d_,$2a_:H.B$LynRtBase$$c$2a_,negate:H.B$LynRtBase$$cnegate,abs:H.B$LynRtBase$$cabs,signum:H.B$LynRtBase$$csignum,fromInteger:H.B$LynRtBase$$cfromInteger}));
+  H.B$$fNumInteger = H.t(()=>({$2b_:H.B$LynRtBase$$c$2b_$1,$2d_:H.B$LynRtBase$$c$2d_$1,$2a_:H.B$LynRtBase$$c$2a_$1,negate:H.B$LynRtBase$$cnegate$1,abs:H.B$LynRtBase$$cabs$1,signum:H.B$LynRtBase$$csignum$1,fromInteger:H.B$LynRtBase$$cfromInteger$1}));
+  H.B$$fNumRatio = (dIntegral$0)=>({$2b_:H.t(()=>H.a1(H.B$LynRtBase$$c$2b_$3,dIntegral$0)),$2d_:H.t(()=>H.a1(H.B$LynRtBase$$c$2d_$3,dIntegral$0)),$2a_:H.t(()=>H.a1(H.B$LynRtBase$$c$2a_$3,dIntegral$0)),negate:H.t(()=>H.a1(H.B$LynRtBase$$cnegate$2,dIntegral$0)),abs:H.t(()=>H.a1(H.B$LynRtBase$$cabs$2,dIntegral$0)),signum:H.t(()=>H.a1(H.B$LynRtBase$$csignum$2,dIntegral$0)),fromInteger:H.t(()=>H.a1(H.B$LynRtBase$$cfromInteger$3,dIntegral$0))});
+  H.B$$fOrdBool = H.t(()=>({$p1Ord:H.B$$fEqBool,compare:H.B$LynRtBase$$ccompare$5,$3c_:H.B$LynRtBase$$c$3c_$4,$3c_$3d_:H.B$LynRtBase$$c$3c_$3d_$4,$3e_:H.B$LynRtBase$$c$3e_$4,$3e_$3d_:H.B$LynRtBase$$c$3e_$3d_$4,max:H.B$LynRtBase$$cmax$5,min:H.B$LynRtBase$$cmin$5}));
+  H.B$$fOrdChar = H.t(()=>({$p1Ord:H.B$$fEqChar,compare:H.B$LynRtBase$$ccompare$6,$3c_:H.B$LynRtBase$$c$3c_$3,$3c_$3d_:H.B$LynRtBase$$c$3c_$3d_$3,$3e_:H.B$LynRtBase$$c$3e_$3,$3e_$3d_:H.B$LynRtBase$$c$3e_$3d_$3,max:H.B$LynRtBase$$cmax$6,min:H.B$LynRtBase$$cmin$6}));
+  H.B$$fOrdDouble = H.t(()=>({$p1Ord:H.B$$fEqDouble,compare:H.B$LynRtBase$$ccompare$7,$3c_:H.B$LynRtBase$$c$3c_$2,$3c_$3d_:H.B$LynRtBase$$c$3c_$3d_$2,$3e_:H.B$LynRtBase$$c$3e_$2,$3e_$3d_:H.B$LynRtBase$$c$3e_$3d_$2,max:H.B$LynRtBase$$cmax$7,min:H.B$LynRtBase$$cmin$7}));
+  H.B$$fOrdDown = (dOrd$0)=>({$p1Ord:H.t(()=>H.a1(H.B$LynRtBase$$cp1Ord,dOrd$0)),compare:H.t(()=>H.a1(H.B$LynRtBase$$ccompare$2,dOrd$0)),$3c_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$8,dOrd$0)),$3c_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3d_$8,dOrd$0)),$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3e_$7,dOrd$0)),$3e_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3e_$3d_$7,dOrd$0)),max:H.t(()=>H.a1(H.B$LynRtBase$$cmax$1,dOrd$0)),min:H.t(()=>H.a1(H.B$LynRtBase$$cmin$1,dOrd$0))});
+  H.B$$fOrdEither = (dOrd$0,dOrd$1)=>({$p1Ord:H.t(()=>H.a2(H.B$LynRtTypes$$cp1Ord$1,dOrd$0,dOrd$1)),compare:H.t(()=>H.a2(H.B$LynRtTypes$$ccompare$1,dOrd$0,dOrd$1)),$3c_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3c_$1,dOrd$0,dOrd$1)),$3c_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3c_$3d_$1,dOrd$0,dOrd$1)),$3e_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3e_$1,dOrd$0,dOrd$1)),$3e_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3e_$3d_$1,dOrd$0,dOrd$1)),max:H.t(()=>H.a2(H.B$LynRtTypes$$cmax$1,dOrd$0,dOrd$1)),min:H.t(()=>H.a2(H.B$LynRtTypes$$cmin$1,dOrd$0,dOrd$1))});
+  H.B$$fOrdInt = H.t(()=>({$p1Ord:H.B$$fEqInt,compare:H.B$LynRtBase$$ccompare$9,$3c_:H.B$LynRtBase$$c$3c_,$3c_$3d_:H.B$LynRtBase$$c$3c_$3d_,$3e_:H.B$LynRtBase$$c$3e_,$3e_$3d_:H.B$LynRtBase$$c$3e_$3d_,max:H.B$LynRtBase$$cmax$9,min:H.B$LynRtBase$$cmin$9}));
+  H.B$$fOrdInt64 = H.t(()=>({$p1Ord:H.B$$fEqInt64,compare:H.B$LynRtBase$$ccompare$4,$3c_:H.B$LynRtBase$$c$3c_$5,$3c_$3d_:H.B$LynRtBase$$c$3c_$3d_$5,$3e_:H.B$LynRtBase$$c$3e_$5,$3e_$3d_:H.B$LynRtBase$$c$3e_$3d_$5,max:H.B$LynRtBase$$cmax$4,min:H.B$LynRtBase$$cmin$4}));
+  H.B$$fOrdInteger = H.t(()=>({$p1Ord:H.B$$fEqInteger,compare:H.B$LynRtBase$$ccompare$8,$3c_:H.B$LynRtBase$$c$3c_$1,$3c_$3d_:H.B$LynRtBase$$c$3c_$3d_$1,$3e_:H.B$LynRtBase$$c$3e_$1,$3e_$3d_:H.B$LynRtBase$$c$3e_$3d_$1,max:H.B$LynRtBase$$cmax$8,min:H.B$LynRtBase$$cmin$8}));
+  H.B$$fOrdList = (dOrd$0)=>({$p1Ord:H.t(()=>H.a1(H.B$LynRtBase$$cp1Ord$2,dOrd$0)),compare:H.t(()=>H.a1(H.B$LynRtBase$$ccompare,dOrd$0)),$3c_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$9,dOrd$0)),$3c_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3d_$9,dOrd$0)),$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3e_$9,dOrd$0)),$3e_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3e_$3d_$9,dOrd$0)),max:H.t(()=>H.a1(H.B$LynRtBase$$cmax$3,dOrd$0)),min:H.t(()=>H.a1(H.B$LynRtBase$$cmin$3,dOrd$0))});
+  H.B$$fOrdMaybe = (dOrd$0)=>({$p1Ord:H.t(()=>H.a1(H.B$LynRtTypes$$cp1Ord,dOrd$0)),compare:H.t(()=>H.a1(H.B$LynRtTypes$$ccompare,dOrd$0)),$3c_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3c_,dOrd$0)),$3c_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3c_$3d_,dOrd$0)),$3e_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3e_,dOrd$0)),$3e_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3e_$3d_,dOrd$0)),max:H.t(()=>H.a1(H.B$LynRtTypes$$cmax,dOrd$0)),min:H.t(()=>H.a1(H.B$LynRtTypes$$cmin,dOrd$0))});
+  H.B$$fOrdNonEmpty = (dOrd$0)=>({$p1Ord:H.t(()=>H.a1(H.B$LynRtTypes$$cp1Ord$6,dOrd$0)),compare:H.t(()=>H.a1(H.B$LynRtTypes$$ccompare$8,dOrd$0)),$3c_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3c_$8,dOrd$0)),$3c_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3c_$3d_$8,dOrd$0)),$3e_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3e_$8,dOrd$0)),$3e_$3d_:H.t(()=>H.a1(H.B$LynRtTypes$$c$3e_$3d_$8,dOrd$0)),max:H.t(()=>H.a1(H.B$LynRtTypes$$cmax$8,dOrd$0)),min:H.t(()=>H.a1(H.B$LynRtTypes$$cmin$8,dOrd$0))});
+  H.B$$fOrdOrdering = H.t(()=>({$p1Ord:H.B$$fEqOrdering,compare:H.B$LynRtTypes$$ccompare$2,$3c_:H.B$LynRtTypes$$c$3c_$2,$3c_$3d_:H.B$LynRtTypes$$c$3c_$3d_$2,$3e_:H.B$LynRtTypes$$c$3e_$2,$3e_$3d_:H.B$LynRtTypes$$c$3e_$3d_$2,max:H.B$LynRtTypes$$cmax$2,min:H.B$LynRtTypes$$cmin$2}));
+  H.B$$fOrdRatio = (dIntegral$0)=>({$p1Ord:H.t(()=>H.a1(H.B$LynRtBase$$cp1Ord$1,dIntegral$0)),compare:H.t(()=>H.a1(H.B$LynRtBase$$ccompare$3,dIntegral$0)),$3c_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$7,dIntegral$0)),$3c_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3d_$7,dIntegral$0)),$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3e_$8,dIntegral$0)),$3e_$3d_:H.t(()=>H.a1(H.B$LynRtBase$$c$3e_$3d_$8,dIntegral$0)),max:H.t(()=>H.a1(H.B$LynRtBase$$cmax$2,dIntegral$0)),min:H.t(()=>H.a1(H.B$LynRtBase$$cmin$2,dIntegral$0))});
+  H.B$$fOrdTuple2 = (dOrd$0,dOrd$1)=>({$p1Ord:H.t(()=>H.a2(H.B$LynRtTypes$$cp1Ord$2,dOrd$0,dOrd$1)),compare:H.t(()=>H.a2(H.B$LynRtTypes$$ccompare$4,dOrd$0,dOrd$1)),$3c_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3c_$4,dOrd$0,dOrd$1)),$3c_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3c_$3d_$4,dOrd$0,dOrd$1)),$3e_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3e_$4,dOrd$0,dOrd$1)),$3e_$3d_:H.t(()=>H.a2(H.B$LynRtTypes$$c$3e_$3d_$4,dOrd$0,dOrd$1)),max:H.t(()=>H.a2(H.B$LynRtTypes$$cmax$4,dOrd$0,dOrd$1)),min:H.t(()=>H.a2(H.B$LynRtTypes$$cmin$4,dOrd$0,dOrd$1))});
+  H.B$$fOrdTuple3 = (dOrd$0,dOrd$1,dOrd$2)=>({$p1Ord:H.t(()=>H.a(H.B$LynRtTypes$$cp1Ord$3,[dOrd$0,dOrd$1,dOrd$2])),compare:H.t(()=>H.a(H.B$LynRtTypes$$ccompare$5,[dOrd$0,dOrd$1,dOrd$2])),$3c_:H.t(()=>H.a(H.B$LynRtTypes$$c$3c_$5,[dOrd$0,dOrd$1,dOrd$2])),$3c_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3c_$3d_$5,[dOrd$0,dOrd$1,dOrd$2])),$3e_:H.t(()=>H.a(H.B$LynRtTypes$$c$3e_$5,[dOrd$0,dOrd$1,dOrd$2])),$3e_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3e_$3d_$5,[dOrd$0,dOrd$1,dOrd$2])),max:H.t(()=>H.a(H.B$LynRtTypes$$cmax$5,[dOrd$0,dOrd$1,dOrd$2])),min:H.t(()=>H.a(H.B$LynRtTypes$$cmin$5,[dOrd$0,dOrd$1,dOrd$2]))});
+  H.B$$fOrdTuple4 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3)=>({$p1Ord:H.t(()=>H.a(H.B$LynRtTypes$$cp1Ord$4,[dOrd$0,dOrd$1,dOrd$2,dOrd$3])),compare:H.t(()=>H.a(H.B$LynRtTypes$$ccompare$6,[dOrd$0,dOrd$1,dOrd$2,dOrd$3])),$3c_:H.t(()=>H.a(H.B$LynRtTypes$$c$3c_$6,[dOrd$0,dOrd$1,dOrd$2,dOrd$3])),$3c_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3c_$3d_$6,[dOrd$0,dOrd$1,dOrd$2,dOrd$3])),$3e_:H.t(()=>H.a(H.B$LynRtTypes$$c$3e_$6,[dOrd$0,dOrd$1,dOrd$2,dOrd$3])),$3e_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3e_$3d_$6,[dOrd$0,dOrd$1,dOrd$2,dOrd$3])),max:H.t(()=>H.a(H.B$LynRtTypes$$cmax$6,[dOrd$0,dOrd$1,dOrd$2,dOrd$3])),min:H.t(()=>H.a(H.B$LynRtTypes$$cmin$6,[dOrd$0,dOrd$1,dOrd$2,dOrd$3]))});
+  H.B$$fOrdTuple5 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4)=>({$p1Ord:H.t(()=>H.a(H.B$LynRtTypes$$cp1Ord$5,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4])),compare:H.t(()=>H.a(H.B$LynRtTypes$$ccompare$7,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4])),$3c_:H.t(()=>H.a(H.B$LynRtTypes$$c$3c_$7,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4])),$3c_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3c_$3d_$7,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4])),$3e_:H.t(()=>H.a(H.B$LynRtTypes$$c$3e_$7,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4])),$3e_$3d_:H.t(()=>H.a(H.B$LynRtTypes$$c$3e_$3d_$7,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4])),max:H.t(()=>H.a(H.B$LynRtTypes$$cmax$7,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4])),min:H.t(()=>H.a(H.B$LynRtTypes$$cmin$7,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4]))});
+  H.B$$fOrdUnit = H.t(()=>({$p1Ord:H.B$$fEqUnit,compare:H.B$LynRtTypes$$ccompare$3,$3c_:H.B$LynRtTypes$$c$3c_$3,$3c_$3d_:H.B$LynRtTypes$$c$3c_$3d_$3,$3e_:H.B$LynRtTypes$$c$3e_$3,$3e_$3d_:H.B$LynRtTypes$$c$3e_$3d_$3,max:H.B$LynRtTypes$$cmax$3,min:H.B$LynRtTypes$$cmin$3}));
+  H.B$$fRealDouble = H.t(()=>({$p1Real:H.B$$fNumDouble,$p2Real:H.B$$fOrdDouble,toRational:H.B$LynRtBase$$ctoRational$2}));
+  H.B$$fRealFloatDouble = H.t(()=>({$p1RealFloat:H.B$$fRealFracDouble,$p2RealFloat:H.B$$fFloatingDouble,floatRadix:H.B$LynRtBase$$cfloatRadix,floatDigits:H.B$LynRtBase$$cfloatDigits,floatRange:H.B$LynRtBase$$cfloatRange,decodeFloat:H.B$LynRtBase$$cdecodeFloat,encodeFloat:H.B$LynRtBase$$cencodeFloat,exponent:H.B$LynRtBase$$cexponent,significand:H.B$LynRtBase$$csignificand,scaleFloat:H.B$LynRtBase$$cscaleFloat,isNaN:H.B$LynRtBase$$cisNaN,isInfinite:H.B$LynRtBase$$cisInfinite,isDenormalized:H.B$LynRtBase$$cisDenormalized,isNegativeZero:H.B$LynRtBase$$cisNegativeZero,isIEEE:H.B$LynRtBase$$cisIEEE,atan2:H.B$LynRtBase$$catan2}));
+  H.B$$fRealFracDouble = H.t(()=>({$p1RealFrac:H.B$$fRealDouble,$p2RealFrac:H.B$$fFractionalDouble,properFraction:H.B$LynRtBase$$cproperFraction,truncate:H.B$LynRtBase$$ctruncate,round:H.B$LynRtBase$$cround$1,ceiling:H.B$LynRtBase$$cceiling$1,floor:H.B$LynRtBase$$cfloor$1}));
+  H.B$$fRealFracRatio = (dIntegral$0)=>({$p1RealFrac:H.t(()=>H.a1(H.B$$fRealRatio,dIntegral$0)),$p2RealFrac:H.t(()=>H.a1(H.B$$fFractionalRatio,dIntegral$0)),properFraction:H.t(()=>H.a1(H.B$LynRtBase$$cproperFraction$1,dIntegral$0)),truncate:H.t(()=>H.a1(H.B$LynRtBase$$ctruncate$1,dIntegral$0)),round:H.t(()=>H.a1(H.B$LynRtBase$$cround,dIntegral$0)),ceiling:H.t(()=>H.a1(H.B$LynRtBase$$cceiling,dIntegral$0)),floor:H.t(()=>H.a1(H.B$LynRtBase$$cfloor,dIntegral$0))});
+  H.B$$fRealInt = H.t(()=>({$p1Real:H.B$$fNumInt,$p2Real:H.B$$fOrdInt,toRational:H.B$LynRtBase$$ctoRational}));
+  H.B$$fRealInteger = H.t(()=>({$p1Real:H.B$$fNumInteger,$p2Real:H.B$$fOrdInteger,toRational:H.B$LynRtBase$$ctoRational$1}));
+  H.B$$fRealRatio = (dIntegral$0)=>({$p1Real:H.t(()=>H.a1(H.B$$fNumRatio,dIntegral$0)),$p2Real:H.t(()=>H.a1(H.B$$fOrdRatio,dIntegral$0)),toRational:H.t(()=>H.a1(H.B$LynRtBase$$ctoRational$3,dIntegral$0))});
+  H.B$$fSemigroupAll = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$14,sconcat:H.B$LynRtBase$$csconcat$14,stimes:H.B$LynRtBase$$cstimes$14}));
+  H.B$$fSemigroupAny = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$15,sconcat:H.B$LynRtBase$$csconcat$15,stimes:H.B$LynRtBase$$cstimes$15}));
+  H.B$$fSemigroupDual = (dSemigroup$0)=>({$3c_$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3e_$3,dSemigroup$0)),sconcat:H.t(()=>H.a1(H.B$LynRtBase$$csconcat$3,dSemigroup$0)),stimes:H.t(()=>H.a1(H.B$LynRtBase$$cstimes$3,dSemigroup$0))});
+  H.B$$fSemigroupEndo = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$2,sconcat:H.B$LynRtBase$$csconcat$2,stimes:H.B$LynRtBase$$cstimes$2}));
+  H.B$$fSemigroupFirst = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$6,sconcat:H.B$LynRtBase$$csconcat$6,stimes:H.B$LynRtBase$$cstimes$6}));
+  H.B$$fSemigroupFun = (dSemigroup$0)=>({$3c_$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3e_,dSemigroup$0)),sconcat:H.t(()=>H.a1(H.B$LynRtBase$$csconcat,dSemigroup$0)),stimes:H.t(()=>H.a1(H.B$LynRtBase$$cstimes,dSemigroup$0))});
+  H.B$$fSemigroupLast = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$7,sconcat:H.B$LynRtBase$$csconcat$7,stimes:H.B$LynRtBase$$cstimes$7}));
+  H.B$$fSemigroupList = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$16,sconcat:H.B$LynRtBase$$csconcat$16,stimes:H.B$LynRtBase$$cstimes$16}));
+  H.B$$fSemigroupMax = (dOrd$0)=>({$3c_$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3e_$8,dOrd$0)),sconcat:H.t(()=>H.a1(H.B$LynRtBase$$csconcat$8,dOrd$0)),stimes:H.t(()=>H.a1(H.B$LynRtBase$$cstimes$8,dOrd$0))});
+  H.B$$fSemigroupMaybe = (dSemigroup$0)=>({$3c_$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3e_$12,dSemigroup$0)),sconcat:H.t(()=>H.a1(H.B$LynRtBase$$csconcat$12,dSemigroup$0)),stimes:H.t(()=>H.a1(H.B$LynRtBase$$cstimes$12,dSemigroup$0))});
+  H.B$$fSemigroupMin = (dOrd$0)=>({$3c_$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3e_$9,dOrd$0)),sconcat:H.t(()=>H.a1(H.B$LynRtBase$$csconcat$9,dOrd$0)),stimes:H.t(()=>H.a1(H.B$LynRtBase$$cstimes$9,dOrd$0))});
+  H.B$$fSemigroupOrdering = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$13,sconcat:H.B$LynRtBase$$csconcat$13,stimes:H.B$LynRtBase$$cstimes$13}));
+  H.B$$fSemigroupProduct = (dNum$0)=>({$3c_$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3e_$5,dNum$0)),sconcat:H.t(()=>H.a1(H.B$LynRtBase$$csconcat$5,dNum$0)),stimes:H.t(()=>H.a1(H.B$LynRtBase$$cstimes$5,dNum$0))});
+  H.B$$fSemigroupSum = (dNum$0)=>({$3c_$3e_:H.t(()=>H.a1(H.B$LynRtBase$$c$3c_$3e_$4,dNum$0)),sconcat:H.t(()=>H.a1(H.B$LynRtBase$$csconcat$4,dNum$0)),stimes:H.t(()=>H.a1(H.B$LynRtBase$$cstimes$4,dNum$0))});
+  H.B$$fSemigroupTuple2 = (dSemigroup$0,dSemigroup$1)=>({$3c_$3e_:H.t(()=>H.a2(H.B$LynRtBase$$c$3c_$3e_$11,dSemigroup$0,dSemigroup$1)),sconcat:H.t(()=>H.a2(H.B$LynRtBase$$csconcat$11,dSemigroup$0,dSemigroup$1)),stimes:H.t(()=>H.a2(H.B$LynRtBase$$cstimes$11,dSemigroup$0,dSemigroup$1))});
+  H.B$$fSemigroupUnit = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$10,sconcat:H.B$LynRtBase$$csconcat$10,stimes:H.B$LynRtBase$$cstimes$10}));
+  H.B$$fShowBool = H.t(()=>({showsPrec:H.B$LynRtBase$$cshowsPrec$2,show:H.B$LynRtBase$$cshow$5,showList:H.B$LynRtBase$$cshowList$2}));
+  H.B$$fShowChar = H.t(()=>({showsPrec:H.B$LynRtBase$$cshowsPrec$10,show:H.B$LynRtBase$$cshow$13,showList:H.B$LynRtBase$$cshowList$13}));
+  H.B$$fShowDouble = H.t(()=>({showsPrec:H.B$LynRtBase$$cshowsPrec$11,show:H.B$LynRtBase$$cshow$3,showList:H.B$LynRtBase$$cshowList$10}));
+  H.B$$fShowEither = (dShow$0,dShow$1)=>({showsPrec:H.t(()=>H.a2(H.B$LynRtTypes$$cshowsPrec$1,dShow$0,dShow$1)),show:H.t(()=>H.a2(H.B$LynRtTypes$$cshow$1,dShow$0,dShow$1)),showList:H.t(()=>H.a2(H.B$LynRtTypes$$cshowList$1,dShow$0,dShow$1))});
+  H.B$$fShowInt = H.t(()=>({showsPrec:H.B$LynRtBase$$cshowsPrec$13,show:H.B$LynRtBase$$cshow$1,showList:H.B$LynRtBase$$cshowList$12}));
+  H.B$$fShowInteger = H.t(()=>({showsPrec:H.B$LynRtBase$$cshowsPrec$12,show:H.B$LynRtBase$$cshow$2,showList:H.B$LynRtBase$$cshowList$11}));
+  H.B$$fShowList = (dShow$0)=>({showsPrec:H.t(()=>H.a1(H.B$LynRtBase$$cshowsPrec,dShow$0)),show:H.t(()=>H.a1(H.B$LynRtBase$$cshow,dShow$0)),showList:H.t(()=>H.a1(H.B$LynRtBase$$cshowList,dShow$0))});
+  H.B$$fShowMaybe = (dShow$0)=>({showsPrec:H.t(()=>H.a1(H.B$LynRtTypes$$cshowsPrec,dShow$0)),show:H.t(()=>H.a1(H.B$LynRtTypes$$cshow,dShow$0)),showList:H.t(()=>H.a1(H.B$LynRtTypes$$cshowList,dShow$0))});
+  H.B$$fShowNonEmpty = (dShow$0)=>({showsPrec:H.t(()=>H.a1(H.B$LynRtBase$$cshowsPrec$7,dShow$0)),show:H.t(()=>H.a1(H.B$LynRtBase$$cshow$10,dShow$0)),showList:H.t(()=>H.a1(H.B$LynRtBase$$cshowList$7,dShow$0))});
+  H.B$$fShowOrdering = H.t(()=>({showsPrec:H.B$LynRtTypes$$cshowsPrec$2,show:H.B$LynRtTypes$$cshow$2,showList:H.B$LynRtTypes$$cshowList$2}));
+  H.B$$fShowRatio = (dShow$0)=>({showsPrec:H.t(()=>H.a1(H.B$LynRtBase$$cshowsPrec$9,dShow$0)),show:H.t(()=>H.a1(H.B$LynRtBase$$cshow$12,dShow$0)),showList:H.t(()=>H.a1(H.B$LynRtBase$$cshowList$9,dShow$0))});
+  H.B$$fShowSum = (dShow$0)=>({showsPrec:H.t(()=>H.a1(H.B$LynRtBase$$cshowsPrec$8,dShow$0)),show:H.t(()=>H.a1(H.B$LynRtBase$$cshow$11,dShow$0)),showList:H.t(()=>H.a1(H.B$LynRtBase$$cshowList$8,dShow$0))});
+  H.B$$fShowTuple2 = (dShow$0,dShow$1)=>({showsPrec:H.t(()=>H.a2(H.B$LynRtBase$$cshowsPrec$5,dShow$0,dShow$1)),show:H.t(()=>H.a2(H.B$LynRtBase$$cshow$8,dShow$0,dShow$1)),showList:H.t(()=>H.a2(H.B$LynRtBase$$cshowList$5,dShow$0,dShow$1))});
+  H.B$$fShowTuple3 = (dShow$0,dShow$1,dShow$2)=>({showsPrec:H.t(()=>H.a(H.B$LynRtBase$$cshowsPrec$4,[dShow$0,dShow$1,dShow$2])),show:H.t(()=>H.a(H.B$LynRtBase$$cshow$7,[dShow$0,dShow$1,dShow$2])),showList:H.t(()=>H.a(H.B$LynRtBase$$cshowList$4,[dShow$0,dShow$1,dShow$2]))});
+  H.B$$fShowTuple4 = (dShow$0,dShow$1,dShow$2,dShow$3)=>({showsPrec:H.t(()=>H.a(H.B$LynRtBase$$cshowsPrec$3,[dShow$0,dShow$1,dShow$2,dShow$3])),show:H.t(()=>H.a(H.B$LynRtBase$$cshow$6,[dShow$0,dShow$1,dShow$2,dShow$3])),showList:H.t(()=>H.a(H.B$LynRtBase$$cshowList$3,[dShow$0,dShow$1,dShow$2,dShow$3]))});
+  H.B$$fShowUnit = H.t(()=>({showsPrec:H.B$LynRtBase$$cshowsPrec$1,show:H.B$LynRtBase$$cshow$4,showList:H.B$LynRtBase$$cshowList$1}));
+  H.B$$fTraversableEither = H.t(()=>({$p1Traversable:H.B$$fFunctorEither,$p2Traversable:H.B$$fFoldableEither,traverse:H.B$LynRtTypes$$ctraverse$1,sequenceA:H.B$LynRtTypes$$csequenceA$1,mapM:H.B$LynRtTypes$$cmapM$1,sequence:H.B$LynRtTypes$$csequence$1}));
+  H.B$$fTraversableList = H.t(()=>({$p1Traversable:H.B$$fFunctorList,$p2Traversable:H.B$$fFoldableList,traverse:H.B$LynRtBase$$ctraverse,sequenceA:H.B$LynRtBase$$csequenceA,mapM:H.B$LynRtBase$$cmapM,sequence:H.B$LynRtBase$$csequence}));
+  H.B$$fTraversableMaybe = H.t(()=>({$p1Traversable:H.B$$fFunctorMaybe,$p2Traversable:H.B$$fFoldableMaybe,traverse:H.B$LynRtTypes$$ctraverse,sequenceA:H.B$LynRtTypes$$csequenceA,mapM:H.B$LynRtTypes$$cmapM,sequence:H.B$LynRtTypes$$csequence}));
+  H.B$$fTraversableTuple2 = H.t(()=>({$p1Traversable:H.B$$fFunctorTuple2,$p2Traversable:H.B$$fFoldableTuple2,traverse:H.B$LynRtTypes$$ctraverse$2,sequenceA:H.B$LynRtTypes$$csequenceA$2,mapM:H.B$LynRtTypes$$cmapM$2,sequence:H.B$LynRtTypes$$csequence$2}));
+  H.B$$maxtag_Ordering = H.t(()=>2);
+  H.B$$tag2con_Ordering = (ds$0)=>{const wild$1=H.e(ds$0);const a$2=wild$1;return (a$2===1);};
+  H.B$LynRtBase$$c$2a_ = (ds$0,ds$1)=>H.a2(H.J$mulInt,ds$0,ds$1);
+  H.B$LynRtBase$$c$2a_$1 = (ds$0,ds$1)=>H.a2(H.J$mulInteger,ds$0,ds$1);
+  H.B$LynRtBase$$c$2a_$2 = (ds$0,ds$1)=>H.a2(H.J$mulD,ds$0,ds$1);
+  H.B$LynRtBase$$c$2a_$2a_ = (ds$0,ds$1)=>H.a2(H.J$powD,ds$0,ds$1);
+  H.B$LynRtBase$$c$2a_$3 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (ds$3,ds$4)=>{const wild$5=H.e(ds$3);const a$6=wild$5.a[0];const b$7=wild$5.a[1];const wild$8=H.e(ds$4);const c$9=wild$8.a[0];const d$10=wild$8.a[1];return H.a(H.B$$25_,[dIntegral$0,H.t(()=>H.a2(H.e(dNum$2).$2a_,a$6,c$9)),H.t(()=>H.a2(H.e(dNum$2).$2a_,b$7,d$10))]);};};
+  H.B$LynRtBase$$c$2a_$3e_ = (ds$0,ds$1)=>{const ds$2=(ds$3)=>{const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$6=ds$4.a[1];const ds$7=(ds$8)=>{const ds$9=H.e(ds$8);if(ds$9.t===0){return H.a1(ds$2,ds$6);}const ds$10=ds$9.a[0];const ds$11=ds$9.a[1];return H.c(1,[ds$10,H.t(()=>H.a1(ds$7,ds$11))]);};return H.a1(ds$7,ds$1);};return H.a1(ds$2,ds$0);};
+  H.B$LynRtBase$$c$2a_$3e_$1 = (eta$0,eta1$1)=>H.a2(H.e(H.B$$fApplicativeFun).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeFun).$p1Applicative).$3c_$,H.B$id,eta$0)),eta1$1);
+  H.B$LynRtBase$$c$2a_$3e_$2 = (ds$0,ds$1)=>H.a2(H.J$bindIO,ds$0,(ds$2)=>ds$1);
+  H.B$LynRtBase$$c$2a_$3e_$3 = (eta$0,eta1$1)=>H.a2(H.e(H.B$$fApplicativeIdentity).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeIdentity).$p1Applicative).$3c_$,H.B$id,eta$0)),eta1$1);
+  H.B$LynRtBase$$c$2a_$3e_$4 = (eta$0,eta1$1)=>H.a2(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeEither).$p1Applicative).$3c_$,H.B$id,eta$0)),eta1$1);
+  H.B$LynRtBase$$c$2a_$3e_$5 = (eta$0,eta1$1)=>H.a2(H.e(H.B$$fApplicativeMaybe).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeMaybe).$p1Applicative).$3c_$,H.B$id,eta$0)),eta1$1);
+  H.B$LynRtBase$$c$2b_ = (ds$0,ds$1)=>H.a2(H.J$addInt,ds$0,ds$1);
+  H.B$LynRtBase$$c$2b_$1 = (ds$0,ds$1)=>H.a2(H.J$addInteger,ds$0,ds$1);
+  H.B$LynRtBase$$c$2b_$2 = (ds$0,ds$1)=>H.a2(H.J$addD,ds$0,ds$1);
+  H.B$LynRtBase$$c$2b_$3 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (ds$3,ds$4)=>{const wild$5=H.e(ds$3);const a$6=wild$5.a[0];const b$7=wild$5.a[1];const wild$8=H.e(ds$4);const c$9=wild$8.a[0];const d$10=wild$8.a[1];return H.a(H.B$$25_,[dIntegral$0,H.t(()=>H.a2(H.e(dNum$2).$2b_,H.t(()=>H.a2(H.e(dNum$2).$2a_,a$6,d$10)),H.t(()=>H.a2(H.e(dNum$2).$2a_,c$9,b$7)))),H.t(()=>H.a2(H.e(dNum$2).$2a_,b$7,d$10))]);};};
+  H.B$LynRtBase$$c$2d_ = (ds$0,ds$1)=>H.a2(H.J$subInt,ds$0,ds$1);
+  H.B$LynRtBase$$c$2d_$1 = (ds$0,ds$1)=>H.a2(H.J$subInteger,ds$0,ds$1);
+  H.B$LynRtBase$$c$2d_$2 = (ds$0,ds$1)=>H.a2(H.J$subD,ds$0,ds$1);
+  H.B$LynRtBase$$c$2d_$3 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (ds$3,ds$4)=>{const wild$5=H.e(ds$3);const a$6=wild$5.a[0];const b$7=wild$5.a[1];const wild$8=H.e(ds$4);const c$9=wild$8.a[0];const d$10=wild$8.a[1];return H.a(H.B$$25_,[dIntegral$0,H.t(()=>H.a2(H.e(dNum$2).$2d_,H.t(()=>H.a2(H.e(dNum$2).$2a_,a$6,d$10)),H.t(()=>H.a2(H.e(dNum$2).$2a_,c$9,b$7)))),H.t(()=>H.a2(H.e(dNum$2).$2a_,b$7,d$10))]);};};
+  H.B$LynRtBase$$c$2f_ = (ds$0,ds$1)=>H.a2(H.J$divD,ds$0,ds$1);
+  H.B$LynRtBase$$c$2f_$1 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (ds$3,ds$4)=>{const wild$5=H.e(ds$3);const a$6=wild$5.a[0];const b$7=wild$5.a[1];const wild$8=H.e(ds$4);const c$9=wild$8.a[0];const d$10=wild$8.a[1];return H.a(H.B$$25_,[dIntegral$0,H.t(()=>H.a2(H.e(dNum$2).$2a_,a$6,d$10)),H.t(()=>H.a2(H.e(dNum$2).$2a_,b$7,c$9))]);};};
+  H.B$LynRtBase$$c$2f_$3d_ = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$same,ds$0,ds$1)));
+  H.B$LynRtBase$$c$2f_$3d_$1 = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$same,ds$0,ds$1)));
+  H.B$LynRtBase$$c$2f_$3d_$2 = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$same,ds$0,ds$1)));
+  H.B$LynRtBase$$c$2f_$3d_$3 = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$same,ds$0,ds$1)));
+  H.B$LynRtBase$$c$2f_$3d_$4 = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$same,ds$0,ds$1)));
+  H.B$LynRtBase$$c$2f_$3d_$5 = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$same,ds$0,ds$1)));
+  H.B$LynRtBase$$c$2f_$3d_$6 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,x$0,y$1))){return false;}return true;};
+  H.B$LynRtBase$$c$2f_$3d_$7 = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.B$$fEqDown,dEq$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,x$2,y$3))){return false;}return true;};};
+  H.B$LynRtBase$$c$2f_$3d_$8 = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.B$$fEqRatio,dEq$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,x$2,y$3))){return false;}return true;};};
+  H.B$LynRtBase$$c$2f_$3d_$9 = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.B$$fEqList,dEq$0));return (a$2,b$3)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dEq$1).$3d_$3d_,a$2,b$3)));};
+  H.B$LynRtBase$$c$3c_ = (ds$0,ds$1)=>H.a2(H.J$less,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$ = (eta$0)=>H.a1(H.e(H.B$$fFunctorList).fmap,(ds$1)=>eta$0);
+  H.B$LynRtBase$$c$3c_$$1 = (eta$0)=>H.a1(H.e(H.B$$fFunctorFun).fmap,(ds$1)=>eta$0);
+  H.B$LynRtBase$$c$3c_$$2 = (eta$0)=>H.a1(H.e(H.B$$fFunctorIO).fmap,(ds$1)=>eta$0);
+  H.B$LynRtBase$$c$3c_$$3 = (eta$0)=>H.a1(H.e(H.B$$fFunctorIdentity).fmap,(ds$1)=>eta$0);
+  H.B$LynRtBase$$c$3c_$$4 = (eta$0)=>H.a1(H.e(H.B$$fFunctorMaybe).fmap,(ds$1)=>eta$0);
+  H.B$LynRtBase$$c$3c_$$5 = (eta$0)=>H.a1(H.e(H.B$$fFunctorEither).fmap,(ds$1)=>eta$0);
+  H.B$LynRtBase$$c$3c_$1 = (ds$0,ds$1)=>H.a2(H.J$less,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$2 = (ds$0,ds$1)=>H.a2(H.J$less,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$2a_ = H.t(()=>H.a1(H.e(H.B$$fApplicativeList).liftA2,H.B$const));
+  H.B$LynRtBase$$c$3c_$2a_$1 = H.t(()=>H.a1(H.e(H.B$$fApplicativeFun).liftA2,H.B$const));
+  H.B$LynRtBase$$c$3c_$2a_$2 = H.t(()=>H.a1(H.e(H.B$$fApplicativeIO).liftA2,H.B$const));
+  H.B$LynRtBase$$c$3c_$2a_$3 = H.t(()=>H.a1(H.e(H.B$$fApplicativeIdentity).liftA2,H.B$const));
+  H.B$LynRtBase$$c$3c_$2a_$3e_ = (ds$0,ds$1)=>{const ds$2=(ds$3)=>{const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const ds$7=(ds$8)=>{const ds$9=H.e(ds$8);if(ds$9.t===0){return H.a1(ds$2,ds$6);}const ds$10=ds$9.a[0];const ds$11=ds$9.a[1];return H.c(1,[H.t(()=>H.a1(ds$5,ds$10)),H.t(()=>H.a1(ds$7,ds$11))]);};return H.a1(ds$7,ds$1);};return H.a1(ds$2,ds$0);};
+  H.B$LynRtBase$$c$3c_$2a_$3e_$1 = (ds$0,ds$1,r$2)=>H.a2(ds$0,r$2,H.t(()=>H.a1(ds$1,r$2)));
+  H.B$LynRtBase$$c$3c_$2a_$3e_$2 = (ds$0,ds$1)=>H.a2(H.J$bindIO,ds$0,(g$2)=>H.a2(H.J$bindIO,ds$1,(x$3)=>H.a1(H.J$pureIO,H.t(()=>H.a1(g$2,x$3)))));
+  H.B$LynRtBase$$c$3c_$2a_$3e_$3 = (ds$0,ds$1)=>H.a1(ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$2a_$3e_$4 = (ds$0,ds$1)=>{const wild$2=H.e(ds$0);if(wild$2.t===0){const e$3=wild$2.a[0];return H.c(0,[e$3]);}const g$4=wild$2.a[0];const wild$5=H.e(ds$1);if(wild$5.t===0){const e$6=wild$5.a[0];return H.c(0,[e$6]);}const x$7=wild$5.a[0];return H.c(1,[H.t(()=>H.a1(g$4,x$7))]);};
+  H.B$LynRtBase$$c$3c_$2a_$3e_$5 = (ds$0,ds$1)=>H.a2(H.B$applicativeMaybe,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$2a_$4 = H.t(()=>H.a1(H.e(H.B$$fApplicativeEither).liftA2,H.B$const));
+  H.B$LynRtBase$$c$3c_$2a_$5 = H.t(()=>H.a1(H.e(H.B$$fApplicativeMaybe).liftA2,H.B$const));
+  H.B$LynRtBase$$c$3c_$3 = (ds$0,ds$1)=>H.a2(H.J$less,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_ = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_$1 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_$2 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_$3 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_$4 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_$5 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_$6 = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$lessText,ds$1,ds$0)));
+  H.B$LynRtBase$$c$3c_$3d_$7 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);const dOrd$3=H.t(()=>H.e(dReal$1).$p2Real);return (ds$4,ds$5)=>{const wild$6=H.e(ds$4);const a$7=wild$6.a[0];const b$8=wild$6.a[1];const wild$9=H.e(ds$5);const c$10=wild$9.a[0];const d$11=wild$9.a[1];return H.a2(H.e(dOrd$3).$3c_$3d_,H.t(()=>H.a2(H.e(dNum$2).$2a_,a$7,d$11)),H.t(()=>H.a2(H.e(dNum$2).$2a_,c$10,b$8)));};};
+  H.B$LynRtBase$$c$3c_$3d_$8 = (dOrd$0,ds$1,ds$2)=>H.a2(H.e(dOrd$0).$3c_$3d_,ds$2,ds$1);
+  H.B$LynRtBase$$c$3c_$3d_$9 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (x$2,y$3)=>{const wild$4=H.e(H.a2(H.e(dOrd$1).compare,x$2,y$3));if(wild$4.t===2){return false;}return true;};};
+  H.B$LynRtBase$$c$3c_$3e_ = (dSemigroup$0,ds$1,ds$2,r$3)=>H.a2(H.e(dSemigroup$0).$3c_$3e_,H.t(()=>H.a1(ds$1,r$3)),H.t(()=>H.a1(ds$2,r$3)));
+  H.B$LynRtBase$$c$3c_$3e_$1 = (ds$0,ds$1)=>H.a2(H.J$appendT,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3e_$10 = (a$0,ds$1)=>a$0;
+  H.B$LynRtBase$$c$3c_$3e_$11 = (dSemigroup$0,dSemigroup$1,ds$2,ds$3)=>{const wild$4=H.e(ds$2);const a$5=wild$4.a[0];const b$6=wild$4.a[1];const wild$7=H.e(ds$3);const c$8=wild$7.a[0];const d$9=wild$7.a[1];return H.c(0,[H.t(()=>H.a2(H.e(dSemigroup$0).$3c_$3e_,a$5,c$8)),H.t(()=>H.a2(H.e(dSemigroup$1).$3c_$3e_,b$6,d$9))]);};
+  H.B$LynRtBase$$c$3c_$3e_$12 = (dSemigroup$0,ds$1,ds$2)=>{const wild$3=H.e(ds$1);if(wild$3.t===0){return ds$2;}const x$4=wild$3.a[0];const wild$5=H.e(ds$2);if(wild$5.t===0){return ds$1;}const y$6=wild$5.a[0];return H.c(1,[H.t(()=>H.a2(H.e(dSemigroup$0).$3c_$3e_,x$4,y$6))]);};
+  H.B$LynRtBase$$c$3c_$3e_$13 = (ds$0,ds$1)=>{const wild$2=H.e(ds$0);if(wild$2.t===1){return ds$1;}return ds$0;};
+  H.B$LynRtBase$$c$3c_$3e_$14 = (ds$0,ds$1)=>H.a2(H.B$$26_$26_,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3e_$15 = (ds$0,ds$1)=>H.a2(H.B$$7c_$7c_,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3e_$16 = (ds$0,ds$1)=>H.a2(H.B$$2b_$2b_,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$3e_$2 = (ds$0,ds$1,x$2)=>H.a1(ds$0,H.t(()=>H.a1(ds$1,x$2)));
+  H.B$LynRtBase$$c$3c_$3e_$3 = (dSemigroup$0,ds$1,ds$2)=>H.a2(H.e(dSemigroup$0).$3c_$3e_,ds$2,ds$1);
+  H.B$LynRtBase$$c$3c_$3e_$4 = (dNum$0,ds$1,ds$2)=>H.a2(H.e(dNum$0).$2b_,ds$1,ds$2);
+  H.B$LynRtBase$$c$3c_$3e_$5 = (dNum$0,ds$1,ds$2)=>H.a2(H.e(dNum$0).$2a_,ds$1,ds$2);
+  H.B$LynRtBase$$c$3c_$3e_$6 = (ds$0,ds$1)=>{const wild$2=H.e(ds$0);if(wild$2.t===0){return ds$1;}return ds$0;};
+  H.B$LynRtBase$$c$3c_$3e_$7 = (ds$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return ds$0;}return ds$1;};
+  H.B$LynRtBase$$c$3c_$3e_$8 = (dOrd$0,ds$1,ds$2)=>{const wild$3=H.e(ds$1);if(wild$3.t===0){return ds$2;}const x$4=wild$3.a[0];const wild$5=H.e(ds$2);if(wild$5.t===0){return ds$1;}const y$6=wild$5.a[0];if(H.e(H.a2(H.e(dOrd$0).$3e_$3d_,x$4,y$6))){return ds$1;}return ds$2;};
+  H.B$LynRtBase$$c$3c_$3e_$9 = (dOrd$0,ds$1,ds$2)=>{const wild$3=H.e(ds$1);if(wild$3.t===0){return ds$2;}const x$4=wild$3.a[0];const wild$5=H.e(ds$2);if(wild$5.t===0){return ds$1;}const y$6=wild$5.a[0];if(H.e(H.a2(H.e(dOrd$0).$3c_$3d_,x$4,y$6))){return ds$1;}return ds$2;};
+  H.B$LynRtBase$$c$3c_$4 = (ds$0,ds$1)=>H.a2(H.J$less,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$5 = (ds$0,ds$1)=>H.a2(H.J$less,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$6 = (ds$0,ds$1)=>H.a2(H.J$lessText,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$7 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);const dOrd$3=H.t(()=>H.e(dReal$1).$p2Real);return (ds$4,ds$5)=>{const wild$6=H.e(ds$4);const a$7=wild$6.a[0];const b$8=wild$6.a[1];const wild$9=H.e(ds$5);const c$10=wild$9.a[0];const d$11=wild$9.a[1];return H.a2(H.e(dOrd$3).$3c_,H.t(()=>H.a2(H.e(dNum$2).$2a_,a$7,d$11)),H.t(()=>H.a2(H.e(dNum$2).$2a_,c$10,b$8)));};};
+  H.B$LynRtBase$$c$3c_$7c_$3e_ = (ds$0,ds$1)=>{const wild$2=H.e(ds$0);if(wild$2.t===0){return ds$1;}return ds$0;};
+  H.B$LynRtBase$$c$3c_$7c_$3e_$1 = (ds$0,ds$1)=>H.a2(H.B$$2b_$2b_,ds$0,ds$1);
+  H.B$LynRtBase$$c$3c_$8 = (dOrd$0,ds$1,ds$2)=>H.a2(H.e(dOrd$0).$3c_,ds$2,ds$1);
+  H.B$LynRtBase$$c$3c_$9 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,y$3,x$2))){return false;}return true;};};
+  H.B$LynRtBase$$c$3d_$3d_ = (ds$0,ds$1)=>H.a2(H.J$same,ds$0,ds$1);
+  H.B$LynRtBase$$c$3d_$3d_$1 = (ds$0,ds$1)=>H.a2(H.J$same,ds$0,ds$1);
+  H.B$LynRtBase$$c$3d_$3d_$2 = (ds$0,ds$1)=>H.a2(H.J$same,ds$0,ds$1);
+  H.B$LynRtBase$$c$3d_$3d_$3 = (ds$0,ds$1)=>H.a2(H.J$same,ds$0,ds$1);
+  H.B$LynRtBase$$c$3d_$3d_$4 = (ds$0,ds$1)=>H.a2(H.J$same,ds$0,ds$1);
+  H.B$LynRtBase$$c$3d_$3d_$5 = (ds$0,ds$1)=>H.a2(H.J$same,ds$0,ds$1);
+  H.B$LynRtBase$$c$3d_$3d_$6 = (ds$0,ds$1)=>H.a2(H.J$sameText,ds$0,ds$1);
+  H.B$LynRtBase$$c$3d_$3d_$7 = (dEq$0,ds$1,ds$2)=>H.a2(H.e(dEq$0).$3d_$3d_,ds$1,ds$2);
+  H.B$LynRtBase$$c$3d_$3d_$8 = (dEq$0,ds$1,ds$2)=>{const wild$3=H.e(ds$1);const a$4=wild$3.a[0];const b$5=wild$3.a[1];const wild$6=H.e(ds$2);const c$7=wild$6.a[0];const d$8=wild$6.a[1];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,a$4,c$7)),H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,b$5,d$8)));};
+  H.B$LynRtBase$$c$3d_$3d_$9 = (dEq$0,ds$1,ds$2)=>{const go$3=(ds$4,ds$5)=>{const fail$7=(ds$6)=>false;const wild$8=H.e(ds$4);if(wild$8.t===0){const wild$9=H.e(ds$5);if(wild$9.t===0){return true;}return H.a1(fail$7,H.n(0));}const x$10=wild$8.a[0];const r$11=wild$8.a[1];const wild$12=H.e(ds$5);if(wild$12.t===1){const y$13=wild$12.a[0];const s$14=wild$12.a[1];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,x$10,y$13)),H.t(()=>H.a2(go$3,r$11,s$14)));}return H.a1(fail$7,H.n(0));};return H.a2(go$3,ds$1,ds$2);};
+  H.B$LynRtBase$$c$3e_ = (ds$0,ds$1)=>H.a2(H.J$less,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$1 = (ds$0,ds$1)=>H.a2(H.J$less,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$2 = (ds$0,ds$1)=>H.a2(H.J$less,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3 = (ds$0,ds$1)=>H.a2(H.J$less,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3d_ = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3d_$1 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3d_$2 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3d_$3 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3d_$4 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3d_$5 = (ds$0,ds$1)=>H.a2(H.J$lessEq,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3d_$6 = (ds$0,ds$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.J$lessText,ds$0,ds$1)));
+  H.B$LynRtBase$$c$3e_$3d_$7 = (dOrd$0,ds$1,ds$2)=>H.a2(H.e(dOrd$0).$3e_$3d_,ds$2,ds$1);
+  H.B$LynRtBase$$c$3e_$3d_$8 = (dIntegral$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdRatio,dIntegral$0));return (x$2,y$3)=>H.a2(H.e(dOrd$1).$3c_$3d_,y$3,x$2);};
+  H.B$LynRtBase$$c$3e_$3d_$9 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (x$2,y$3)=>H.a2(H.e(dOrd$1).$3c_$3d_,y$3,x$2);};
+  H.B$LynRtBase$$c$3e_$3e_ = (m1$0,k$1)=>H.a2(H.e(H.B$$fMonadFun).$3e_$3e_$3d_,m1$0,(ds$2)=>k$1);
+  H.B$LynRtBase$$c$3e_$3e_$1 = (ds$0,ds$1)=>H.a2(H.J$bindIO,ds$0,(ds$2)=>ds$1);
+  H.B$LynRtBase$$c$3e_$3e_$2 = (m1$0,k$1)=>H.a2(H.e(H.B$$fMonadIdentity).$3e_$3e_$3d_,m1$0,(ds$2)=>k$1);
+  H.B$LynRtBase$$c$3e_$3e_$3 = (m1$0,k$1)=>H.a2(H.e(H.B$$fMonadEither).$3e_$3e_$3d_,m1$0,(ds$2)=>k$1);
+  H.B$LynRtBase$$c$3e_$3e_$3d_ = (ds$0,k$1,r$2)=>H.a2(k$1,H.t(()=>H.a1(ds$0,r$2)),r$2);
+  H.B$LynRtBase$$c$3e_$3e_$3d_$1 = (ds$0,k$1)=>H.a2(H.J$bindIO,ds$0,(x$2)=>H.a1(k$1,x$2));
+  H.B$LynRtBase$$c$3e_$3e_$3d_$2 = (ds$0,k$1)=>H.a1(k$1,ds$0);
+  H.B$LynRtBase$$c$3e_$3e_$3d_$3 = (ds$0,k$1)=>{const wild$2=H.e(ds$0);if(wild$2.t===0){return H.n(0);}const a$3=wild$2.a[0];return H.a1(k$1,a$3);};
+  H.B$LynRtBase$$c$3e_$3e_$3d_$4 = (ds$0,k$1)=>{const wild$2=H.e(ds$0);if(wild$2.t===0){const e$3=wild$2.a[0];return H.c(0,[e$3]);}const a$4=wild$2.a[0];return H.a1(k$1,a$4);};
+  H.B$LynRtBase$$c$3e_$3e_$3d_$5 = (ds$0,k$1)=>H.a(H.B$concatMap,[H.B$$fFoldableList,(x$2)=>H.a1(k$1,x$2),ds$0]);
+  H.B$LynRtBase$$c$3e_$3e_$4 = (m1$0,k$1)=>H.a2(H.e(H.B$$fMonadMaybe).$3e_$3e_$3d_,m1$0,(ds$2)=>k$1);
+  H.B$LynRtBase$$c$3e_$3e_$5 = (m1$0,k$1)=>H.a2(H.e(H.B$$fMonadList).$3e_$3e_$3d_,m1$0,(ds$2)=>k$1);
+  H.B$LynRtBase$$c$3e_$4 = (ds$0,ds$1)=>H.a2(H.J$less,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$5 = (ds$0,ds$1)=>H.a2(H.J$less,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$6 = (ds$0,ds$1)=>H.a2(H.J$lessText,ds$1,ds$0);
+  H.B$LynRtBase$$c$3e_$7 = (dOrd$0,ds$1,ds$2)=>H.a2(H.e(dOrd$0).$3e_,ds$2,ds$1);
+  H.B$LynRtBase$$c$3e_$8 = (dIntegral$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdRatio,dIntegral$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return false;}return true;};};
+  H.B$LynRtBase$$c$3e_$9 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return false;}return true;};};
+  H.B$LynRtBase$$cabs = (ds$0)=>{if(H.e(H.a2(H.J$less,ds$0,0))){return H.a2(H.J$subInt,0,ds$0);}return ds$0;};
+  H.B$LynRtBase$$cabs$1 = (ds$0)=>{if(H.e(H.a2(H.J$less,ds$0,0))){return H.a2(H.J$subInteger,0,ds$0);}return ds$0;};
+  H.B$LynRtBase$$cabs$2 = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (ds$2)=>{const wild$3=H.e(ds$2);const a$4=wild$3.a[0];const b$5=wild$3.a[1];return H.c(0,[H.e(H.a1(H.e(dNum$1).abs,a$4)),H.e(b$5)]);};};
+  H.B$LynRtBase$$cabs$3 = (ds$0)=>H.a2(H.J$mathD,"abs",ds$0);
+  H.B$LynRtBase$$cacos = (ds$0)=>H.a2(H.J$mathD,"acos",ds$0);
+  H.B$LynRtBase$$cacosh = (ds$0)=>H.a2(H.J$mathD,"acosh",ds$0);
+  H.B$LynRtBase$$casin = (ds$0)=>H.a2(H.J$mathD,"asin",ds$0);
+  H.B$LynRtBase$$casinh = (ds$0)=>H.a2(H.J$mathD,"asinh",ds$0);
+  H.B$LynRtBase$$catan = (ds$0)=>H.a2(H.J$mathD,"atan",ds$0);
+  H.B$LynRtBase$$catan2 = (ds$0,ds$1)=>H.a2(H.J$atan2D,ds$0,ds$1);
+  H.B$LynRtBase$$catanh = (ds$0)=>H.a2(H.J$mathD,"atanh",ds$0);
+  H.B$LynRtBase$$cceiling = (dIntegral$0,dIntegral$1)=>{const dRealFrac$2=H.t(()=>H.a1(H.B$$fRealFracRatio,dIntegral$0));return (eta1$3)=>{const dReal$4=H.t(()=>H.e(dRealFrac$2).$p1RealFrac);const dReal1$5=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$6=H.t(()=>H.e(dReal1$5).$p1Real);const ds$7=H.t(()=>H.a2(H.e(dRealFrac$2).properFraction,dIntegral$1,eta1$3));if(H.e(H.a2(H.e(H.e(dReal$4).$p2Real).$3e_,H.t(()=>(()=>{const wild$8=H.e(ds$7);const r$10=wild$8.a[1];return r$10;})()),H.t(()=>H.a1(H.e(H.e(dReal$4).$p1Real).fromInteger,0))))){return H.a2(H.e(dNum$6).$2b_,H.t(()=>(()=>{const wild1$11=H.e(ds$7);const n$12=wild1$11.a[0];return n$12;})()),H.t(()=>H.a1(H.e(dNum$6).fromInteger,1)));}const wild1$14=H.e(ds$7);const n$15=wild1$14.a[0];return n$15;};};
+  H.B$LynRtBase$$cceiling$1 = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (ds$2)=>H.a1(H.e(dNum$1).fromInteger,H.t(()=>H.a1(H.J$truncD,H.t(()=>H.a2(H.J$mathD,"ceil",ds$2)))));};
+  H.B$LynRtBase$$ccompare = (dOrd$0,ds$1,ds$2)=>{const go$3=(p4_1,p4_2)=>{for(;;){const ds$5=p4_1,ds$6=p4_2;const fail$8=(ds$7)=>H.e(H.a1(H.B$patError,"rt/LynRt/Base.hs:289:48-155|function go"));const wild$9=H.e(ds$5);if(wild$9.t===0){const wild$10=H.e(ds$6);if(wild$10.t===0){return H.n(1);}return H.n(0);}const wild$11=H.e(ds$6);if(wild$11.t===0){return H.n(2);}const wild$12=H.e(ds$5);if(wild$12.t===1){const x$13=wild$12.a[0];const r$14=wild$12.a[1];const wild$15=H.e(ds$6);if(wild$15.t===1){const y$16=wild$15.a[0];const s$17=wild$15.a[1];const ds$18=H.t(()=>H.a2(H.e(dOrd$0).compare,x$13,y$16));const wild$19=H.e(ds$18);if(wild$19.t===1){const q20_1=r$14,q20_2=s$17;p4_1=q20_1;p4_2=q20_2;continue;}return ds$18;}return H.a1(fail$8,H.n(0));}return H.a1(fail$8,H.n(0));}};return H.a2(go$3,ds$1,ds$2);};
+  H.B$LynRtBase$$ccompare$1 = (ds$0,ds$1)=>{if(H.e(H.a2(H.J$sameText,ds$0,ds$1))){return H.n(1);}if(H.e(H.a2(H.J$lessText,ds$0,ds$1))){return H.n(0);}return H.n(2);};
+  H.B$LynRtBase$$ccompare$2 = (dOrd$0,ds$1,ds$2)=>H.a2(H.e(dOrd$0).compare,ds$2,ds$1);
+  H.B$LynRtBase$$ccompare$3 = (dIntegral$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdRatio,dIntegral$0));return (eta$2,eta1$3)=>{if(H.e(H.a2(H.e(H.e(dOrd$1).$p1Ord).$3d_$3d_,eta$2,eta1$3))){return H.n(1);}if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,eta$2,eta1$3))){return H.n(0);}return H.n(2);};};
+  H.B$LynRtBase$$ccompare$4 = (ds$0,ds$1)=>H.a2(H.B$cmp3,ds$0,ds$1);
+  H.B$LynRtBase$$ccompare$5 = (ds$0,ds$1)=>H.a2(H.B$cmp3,ds$0,ds$1);
+  H.B$LynRtBase$$ccompare$6 = (ds$0,ds$1)=>H.a2(H.B$cmp3,ds$0,ds$1);
+  H.B$LynRtBase$$ccompare$7 = (ds$0,ds$1)=>H.a2(H.B$cmp3,ds$0,ds$1);
+  H.B$LynRtBase$$ccompare$8 = (ds$0,ds$1)=>H.a2(H.B$cmp3,ds$0,ds$1);
+  H.B$LynRtBase$$ccompare$9 = (ds$0,ds$1)=>H.a2(H.B$cmp3,ds$0,ds$1);
+  H.B$LynRtBase$$ccos = (ds$0)=>H.a2(H.J$mathD,"cos",ds$0);
+  H.B$LynRtBase$$ccosh = (ds$0)=>H.a2(H.J$mathD,"cosh",ds$0);
+  H.B$LynRtBase$$cdecodeFloat = H.t(()=>H.a1(H.B$noMethodBindingError,"rt/LynRt/Base.hs:594:10-26|\u0018decodeFloat\u0019"));
+  H.B$LynRtBase$$cdiv = (ds$0,ds$1)=>H.a2(H.J$divInt,ds$0,ds$1);
+  H.B$LynRtBase$$cdiv$1 = (ds$0,ds$1)=>H.a2(H.J$divInteger,ds$0,ds$1);
+  H.B$LynRtBase$$cdivMod = (a$0,b$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.B$$fIntegralInteger).div,a$0,b$1)),H.t(()=>H.a2(H.e(H.B$$fIntegralInteger).mod,a$0,b$1))]);
+  H.B$LynRtBase$$cdivMod$1 = (a$0,b$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.B$$fIntegralInt).div,a$0,b$1)),H.t(()=>H.a2(H.e(H.B$$fIntegralInt).mod,a$0,b$1))]);
+  H.B$LynRtBase$$celem = (dEq$0,x$1,ds$2)=>{const go$3=(ds$4)=>{const wild$5=H.e(ds$4);if(wild$5.t===0){return false;}const y$6=wild$5.a[0];const r$7=wild$5.a[1];return H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,x$1,y$6)),H.t(()=>H.a1(go$3,r$7)));};return H.a1(go$3,ds$2);};
+  H.B$LynRtBase$$cencodeFloat = H.t(()=>H.a1(H.B$noMethodBindingError,"rt/LynRt/Base.hs:594:10-26|\u0018encodeFloat\u0019"));
+  H.B$LynRtBase$$cenumFrom = (ds$0)=>H.a2(H.B$map,(ds$1)=>ds$1,H.t(()=>H.a2(H.B$iterate,H.t(()=>H.a1(H.J$addD,1)),ds$0)));
+  H.B$LynRtBase$$cenumFrom$1 = (ds$0)=>{if(H.e(ds$0)){return H.c(1,[true,H.n(0)]);}return H.c(1,[false,H.c(1,[true,H.n(0)])]);};
+  H.B$LynRtBase$$cenumFrom$2 = (ds$0)=>H.a2(H.B$map,H.t(()=>H.a2(H.B$$,(ds$1)=>ds$1,H.J$chrC)),H.t(()=>H.a2(H.B$up,H.t(()=>H.a1(H.J$ordC,ds$0)),1114111)));
+  H.B$LynRtBase$$cenumFrom$3 = (ds$0)=>H.a2(H.B$map,(ds$1)=>ds$1,H.t(()=>H.a2(H.B$up,ds$0,H.B$maxInt)));
+  H.B$LynRtBase$$cenumFrom$4 = (ds$0)=>H.a2(H.B$map,(ds$1)=>ds$1,H.t(()=>H.a1(H.B$upI,ds$0)));
+  H.B$LynRtBase$$cenumFromThen = (ds$0,ds$1)=>H.a2(H.B$map,(ds$2)=>ds$2,H.t(()=>H.a2(H.B$iterate,H.t(()=>H.a1(H.J$addInteger,H.t(()=>H.a2(H.J$subInteger,ds$1,ds$0)))),ds$0)));
+  H.B$LynRtBase$$cenumFromThen$1 = (ds$0,ds$1)=>H.a2(H.B$map,(ds$2)=>ds$2,H.t(()=>H.a2(H.B$iterate,H.t(()=>H.a1(H.J$addD,H.t(()=>H.a2(H.J$subD,ds$1,ds$0)))),ds$0)));
+  H.B$LynRtBase$$cenumFromThen$2 = (a$0,b$1)=>H.a2(H.B$map,H.t(()=>H.e(H.B$$fEnumBool).toEnum),H.t(()=>H.a(H.B$steps,[H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,a$0)),H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,b$1)),H.t(()=>(H.e(H.a2(H.J$less,H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,b$1)),H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,a$0))))?0:1))])));
+  H.B$LynRtBase$$cenumFromThen$3 = (ds$0,ds$1)=>H.a2(H.B$map,H.t(()=>H.a2(H.B$$,(ds$2)=>ds$2,H.J$chrC)),H.t(()=>H.a(H.B$steps,[H.t(()=>H.a1(H.J$ordC,ds$0)),H.t(()=>H.a1(H.J$ordC,ds$1)),H.t(()=>(H.e(H.a2(H.J$less,ds$1,ds$0))?0:1114111))])));
+  H.B$LynRtBase$$cenumFromThen$4 = (ds$0,ds$1)=>H.a2(H.B$map,(ds$2)=>ds$2,H.t(()=>H.a(H.B$steps,[ds$0,ds$1,H.t(()=>(H.e(H.a2(H.J$less,ds$1,ds$0))?H.B$minInt:H.B$maxInt))])));
+  H.B$LynRtBase$$cenumFromThenTo = (a$0,b$1,c$2)=>H.a2(H.B$map,H.t(()=>H.e(H.B$$fEnumBool).toEnum),H.t(()=>H.a(H.B$steps,[H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,a$0)),H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,b$1)),H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,c$2))])));
+  H.B$LynRtBase$$cenumFromThenTo$1 = (ds$0,ds$1,ds$2)=>H.a2(H.B$map,H.t(()=>H.a2(H.B$$,(ds$3)=>ds$3,H.J$chrC)),H.t(()=>H.a(H.B$steps,[H.t(()=>H.a1(H.J$ordC,ds$0)),H.t(()=>H.a1(H.J$ordC,ds$1)),H.t(()=>H.a1(H.J$ordC,ds$2))])));
+  H.B$LynRtBase$$cenumFromThenTo$2 = (ds$0,ds$1,ds$2)=>H.a2(H.B$map,(ds$3)=>ds$3,H.t(()=>H.a(H.B$steps,[ds$0,ds$1,ds$2])));
+  H.B$LynRtBase$$cenumFromThenTo$3 = (ds$0,ds$1,ds$2)=>H.a2(H.B$map,(ds$3)=>ds$3,H.t(()=>H.a(H.B$stepsI,[ds$0,H.t(()=>H.a2(H.J$subInteger,ds$1,ds$0)),ds$2])));
+  H.B$LynRtBase$$cenumFromThenTo$4 = (ds$0,ds$1,ds$2)=>H.a2(H.B$map,(ds$3)=>ds$3,H.t(()=>H.a(H.B$stepsD,[ds$0,H.t(()=>H.a2(H.J$subD,ds$1,ds$0)),ds$2])));
+  H.B$LynRtBase$$cenumFromTo = (ds$0,ds$1)=>H.a2(H.B$map,H.t(()=>H.a2(H.B$$,(ds$2)=>ds$2,H.J$chrC)),H.t(()=>H.a2(H.B$up,H.t(()=>H.a1(H.J$ordC,ds$0)),H.t(()=>H.a1(H.J$ordC,ds$1)))));
+  H.B$LynRtBase$$cenumFromTo$1 = (ds$0,ds$1)=>H.a2(H.B$map,(ds$2)=>ds$2,H.t(()=>H.a2(H.B$up,ds$0,ds$1)));
+  H.B$LynRtBase$$cenumFromTo$2 = (ds$0,ds$1)=>H.a2(H.B$map,(ds$2)=>ds$2,H.t(()=>H.a2(H.B$upToI,ds$0,ds$1)));
+  H.B$LynRtBase$$cenumFromTo$3 = (a$0,b$1)=>H.a2(H.B$map,H.t(()=>H.e(H.B$$fEnumBool).toEnum),H.t(()=>H.a2(H.B$up,H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,a$0)),H.t(()=>H.a1(H.e(H.B$$fEnumBool).fromEnum,b$1)))));
+  H.B$LynRtBase$$cenumFromTo$4 = (ds$0,ds$1)=>H.a2(H.B$map,(ds$2)=>ds$2,H.t(()=>H.a2(H.B$upD,ds$0,H.t(()=>H.a2(H.J$addD,ds$1,0.5)))));
+  H.B$LynRtBase$$cexp = (ds$0)=>H.a2(H.J$mathD,"exp",ds$0);
+  H.B$LynRtBase$$cexpm1 = (x$0)=>H.a2(H.e(H.B$$fNumDouble).$2d_,H.t(()=>H.a1(H.e(H.B$$fFloatingDouble).exp,x$0)),H.t(()=>H.a1(H.e(H.B$$fNumDouble).fromInteger,1)));
+  H.B$LynRtBase$$cexponent = (ds$0)=>0;
+  H.B$LynRtBase$$cfail = (ds$0)=>H.n(0);
+  H.B$LynRtBase$$cfail$1 = (s$0)=>H.a1(H.J$failJ,s$0);
+  H.B$LynRtBase$$cfail$2 = (ds$0)=>H.n(0);
+  H.B$LynRtBase$$cfloatDigits = H.t(()=>H.a1(H.B$noMethodBindingError,"rt/LynRt/Base.hs:594:10-26|\u0018floatDigits\u0019"));
+  H.B$LynRtBase$$cfloatRadix = H.t(()=>H.a1(H.B$noMethodBindingError,"rt/LynRt/Base.hs:594:10-26|\u0018floatRadix\u0019"));
+  H.B$LynRtBase$$cfloatRange = H.t(()=>H.a1(H.B$noMethodBindingError,"rt/LynRt/Base.hs:594:10-26|\u0018floatRange\u0019"));
+  H.B$LynRtBase$$cfloor = (dIntegral$0,dIntegral$1)=>{const dRealFrac$2=H.t(()=>H.a1(H.B$$fRealFracRatio,dIntegral$0));return (eta1$3)=>{const dReal$4=H.t(()=>H.e(dRealFrac$2).$p1RealFrac);const dReal1$5=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$6=H.t(()=>H.e(dReal1$5).$p1Real);const ds$7=H.t(()=>H.a2(H.e(dRealFrac$2).properFraction,dIntegral$1,eta1$3));if(H.e(H.a2(H.e(H.e(dReal$4).$p2Real).$3c_,H.t(()=>(()=>{const wild$8=H.e(ds$7);const r$10=wild$8.a[1];return r$10;})()),H.t(()=>H.a1(H.e(H.e(dReal$4).$p1Real).fromInteger,0))))){return H.a2(H.e(dNum$6).$2d_,H.t(()=>(()=>{const wild1$11=H.e(ds$7);const n$12=wild1$11.a[0];return n$12;})()),H.t(()=>H.a1(H.e(dNum$6).fromInteger,1)));}const wild1$14=H.e(ds$7);const n$15=wild1$14.a[0];return n$15;};};
+  H.B$LynRtBase$$cfloor$1 = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (ds$2)=>H.a1(H.e(dNum$1).fromInteger,H.t(()=>H.a1(H.J$truncD,H.t(()=>H.a2(H.J$mathD,"floor",ds$2)))));};
+  H.B$LynRtBase$$cfmap = (f$0,ds$1)=>H.a2(H.B$map,f$0,ds$1);
+  H.B$LynRtBase$$cfmap$1 = (f$0,ds$1,r$2)=>H.a1(f$0,H.t(()=>H.a1(ds$1,r$2)));
+  H.B$LynRtBase$$cfmap$2 = (f$0,ds$1)=>H.a2(H.J$bindIO,ds$1,(x$2)=>H.a1(H.J$pureIO,H.t(()=>H.a1(f$0,x$2))));
+  H.B$LynRtBase$$cfmap$3 = (f$0,ds$1)=>H.a1(f$0,ds$1);
+  H.B$LynRtBase$$cfmap$4 = (f$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const a$3=wild$2.a[0];return H.c(1,[H.t(()=>H.a1(f$0,a$3))]);};
+  H.B$LynRtBase$$cfmap$5 = (f$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){const e$3=wild$2.a[0];return H.c(0,[e$3]);}const a$4=wild$2.a[0];return H.c(1,[H.t(()=>H.a1(f$0,a$4))]);};
+  H.B$LynRtBase$$cfold = (dMonoid$0)=>H.a2(H.e(H.B$$fFoldableList).foldMap,dMonoid$0,H.B$id);
+  H.B$LynRtBase$$cfoldMap = (dMonoid$0,f$1,ds$2)=>H.a1(H.e(dMonoid$0).mconcat,H.t(()=>H.a2(H.B$map,f$1,ds$2)));
+  H.B$LynRtBase$$cfoldMap$1 = (dMonoid$0,eta$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$0).$p1Monoid);return H.a2(H.e(H.B$$fFoldableList).foldl$q,(acc$3,a1$4)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,acc$3,H.t(()=>H.a1(eta$1,a1$4))),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.B$LynRtBase$$cfoldl = (f$0,z$1,ds$2)=>H.a(H.B$listFoldl,[f$0,z$1,ds$2]);
+  H.B$LynRtBase$$cfoldl$1 = (f$0,z$1,ds$2)=>H.a(H.B$listFoldlLazy,[f$0,z$1,ds$2]);
+  H.B$LynRtBase$$cfoldl1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableList).foldl,[(m$2,y$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$2);if(wild$4.t===0){return y$3;}const x$5=wild$4.a[0];return H.a2(f$0,x$5,y$3);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldl1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtBase$$cfoldr = (f$0,z$1,ds$2)=>H.a(H.B$list_foldr,[f$0,z$1,ds$2]);
+  H.B$LynRtBase$$cfoldr$1 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableList).foldl,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds$3,H.t(()=>H.a2(f$0,ds1$4,z$6)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtBase$$cfoldr1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableList).foldr,[(x$2,m$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$3);if(wild$4.t===0){return x$2;}const y$5=wild$4.a[0];return H.a2(f$0,x$2,y$5);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldr1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtBase$$cfromEnum = (ds$0)=>ds$0;
+  H.B$LynRtBase$$cfromEnum$1 = (ds$0)=>H.a1(H.J$toInt,ds$0);
+  H.B$LynRtBase$$cfromEnum$2 = (ds$0)=>H.a1(H.J$toInt,H.t(()=>H.a1(H.J$truncD,ds$0)));
+  H.B$LynRtBase$$cfromEnum$3 = (ds$0)=>H.a1(H.J$ordC,ds$0);
+  H.B$LynRtBase$$cfromEnum$4 = (ds$0)=>{if(H.e(ds$0)){return 1;}return 0;};
+  H.B$LynRtBase$$cfromInteger = (n$0)=>H.a1(H.J$toInt,n$0);
+  H.B$LynRtBase$$cfromInteger$1 = (n$0)=>n$0;
+  H.B$LynRtBase$$cfromInteger$2 = (n$0)=>H.a1(H.J$intD,n$0);
+  H.B$LynRtBase$$cfromInteger$3 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (n$3)=>H.c(0,[H.e(H.a1(H.e(dNum$2).fromInteger,n$3)),H.e(H.a1(H.e(dNum$2).fromInteger,1))]);};
+  H.B$LynRtBase$$cfromRational = (ds$0)=>{const wild$1=H.e(ds$0);const a$2=wild$1.a[0];const b$3=wild$1.a[1];return H.a2(H.J$ratioD,a$2,b$3);};
+  H.B$LynRtBase$$cfromRational$1 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (ds$3)=>{const wild$4=H.e(ds$3);const a$5=wild$4.a[0];const b$6=wild$4.a[1];return H.a(H.B$$25_,[dIntegral$0,H.t(()=>H.a1(H.e(dNum$2).fromInteger,a$5)),H.t(()=>H.a1(H.e(dNum$2).fromInteger,b$6))]);};};
+  H.B$LynRtBase$$cfromString = (d$0)=>{const co$1=H.e(H.e(d$0).eq_sel);return (s$2)=>s$2;};
+  H.B$LynRtBase$$cfromString$1 = (s$0)=>H.a1(H.J$packJ,s$0);
+  H.B$LynRtBase$$cisDenormalized = H.t(()=>H.a1(H.B$noMethodBindingError,"rt/LynRt/Base.hs:594:10-26|\u0018isDenormalized\u0019"));
+  H.B$LynRtBase$$cisIEEE = H.t(()=>H.a1(H.B$noMethodBindingError,"rt/LynRt/Base.hs:594:10-26|\u0018isIEEE\u0019"));
+  H.B$LynRtBase$$cisInfinite = (ds$0)=>H.a1(H.J$isInfD,ds$0);
+  H.B$LynRtBase$$cisNaN = (ds$0)=>H.a1(H.J$isNaND,ds$0);
+  H.B$LynRtBase$$cisNegativeZero = (ds$0)=>H.a1(H.J$isNegZeroD,ds$0);
+  H.B$LynRtBase$$clength = (ds$0)=>H.a1(H.B$list_length,ds$0);
+  H.B$LynRtBase$$cliftA2 = (f$0,ds$1,ds$2)=>{const ds$3=(ds$4)=>{const ds$5=H.e(ds$4);if(ds$5.t===0){return H.n(0);}const ds$6=ds$5.a[0];const ds$7=ds$5.a[1];const ds$8=(ds$9)=>{const ds$10=H.e(ds$9);if(ds$10.t===0){return H.a1(ds$3,ds$7);}const ds$11=ds$10.a[0];const ds$12=ds$10.a[1];return H.c(1,[H.t(()=>H.a2(f$0,ds$6,ds$11)),H.t(()=>H.a1(ds$8,ds$12))]);};return H.a1(ds$8,ds$2);};return H.a1(ds$3,ds$1);};
+  H.B$LynRtBase$$cliftA2$1 = (eta$0,eta1$1)=>H.a1(H.e(H.B$$fApplicativeFun).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeFun).$p1Applicative).fmap,eta$0,eta1$1)));
+  H.B$LynRtBase$$cliftA2$2 = (f$0,ds$1,ds$2)=>H.a2(H.J$bindIO,ds$1,(x$3)=>H.a2(H.J$bindIO,ds$2,(y$4)=>H.a1(H.J$pureIO,H.t(()=>H.a2(f$0,x$3,y$4)))));
+  H.B$LynRtBase$$cliftA2$3 = (eta$0,eta1$1)=>H.a1(H.e(H.B$$fApplicativeIdentity).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeIdentity).$p1Applicative).fmap,eta$0,eta1$1)));
+  H.B$LynRtBase$$cliftA2$4 = (eta$0,eta1$1)=>H.a1(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeEither).$p1Applicative).fmap,eta$0,eta1$1)));
+  H.B$LynRtBase$$cliftA2$5 = (eta$0,eta1$1)=>H.a1(H.e(H.B$$fApplicativeMaybe).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.B$$fApplicativeMaybe).$p1Applicative).fmap,eta$0,eta1$1)));
+  H.B$LynRtBase$$cliftIO = (a$0)=>a$0;
+  H.B$LynRtBase$$clog = (ds$0)=>H.a2(H.J$mathD,"log",ds$0);
+  H.B$LynRtBase$$clog1mexp = (x$0)=>H.a1(H.e(H.B$$fFloatingDouble).log1p,H.t(()=>H.a1(H.e(H.B$$fNumDouble).negate,H.t(()=>H.a1(H.e(H.B$$fFloatingDouble).exp,x$0)))));
+  H.B$LynRtBase$$clog1p = (x$0)=>H.a1(H.e(H.B$$fFloatingDouble).log,H.t(()=>H.a2(H.e(H.B$$fNumDouble).$2b_,H.t(()=>H.a1(H.e(H.B$$fNumDouble).fromInteger,1)),x$0)));
+  H.B$LynRtBase$$clog1pexp = (x$0)=>H.a1(H.e(H.B$$fFloatingDouble).log1p,H.t(()=>H.a1(H.e(H.B$$fFloatingDouble).exp,x$0)));
+  H.B$LynRtBase$$clogBase = (ds$0,ds$1)=>H.a2(H.J$divD,H.t(()=>H.a2(H.J$mathD,"log",ds$1)),H.t(()=>H.a2(H.J$mathD,"log",ds$0)));
+  H.B$LynRtBase$$cmany = (eta$0)=>{const dApplicative$1=H.t(()=>H.e(H.B$$fAlternativeList).$p1Alternative);const many_v$2=H.t(()=>H.a2(H.e(H.B$$fAlternativeList).$3c_$7c_$3e_,H.t(()=>H.a(H.e(dApplicative$1).liftA2,[(ds$3,ds1$4)=>H.c(1,[ds$3,ds1$4]),eta$0,many_v$2])),H.t(()=>H.a1(H.e(dApplicative$1).pure,H.n(0)))));return many_v$2;};
+  H.B$LynRtBase$$cmany$1 = (eta$0)=>{const dApplicative$1=H.t(()=>H.e(H.B$$fAlternativeMaybe).$p1Alternative);const many_v$2=H.t(()=>H.a2(H.e(H.B$$fAlternativeMaybe).$3c_$7c_$3e_,H.t(()=>H.a(H.e(dApplicative$1).liftA2,[(ds$3,ds1$4)=>H.c(1,[ds$3,ds1$4]),eta$0,many_v$2])),H.t(()=>H.a1(H.e(dApplicative$1).pure,H.n(0)))));return many_v$2;};
+  H.B$LynRtBase$$cmapM = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableList).traverse,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtBase$$cmappend = (dMonoid$0)=>H.e(H.e(H.a1(H.B$$fMonoidFun,dMonoid$0)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmappend$1 = H.t(()=>H.e(H.e(H.T$$fMonoidText).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$10 = H.t(()=>H.e(H.e(H.B$$fMonoidUnit).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$11 = (dMonoid$0,dMonoid$1)=>H.e(H.e(H.a2(H.B$$fMonoidTuple2,dMonoid$0,dMonoid$1)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmappend$12 = (dSemigroup$0)=>H.e(H.e(H.a1(H.B$$fMonoidMaybe,dSemigroup$0)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmappend$13 = H.t(()=>H.e(H.e(H.B$$fMonoidOrdering).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$14 = H.t(()=>H.e(H.e(H.B$$fMonoidAll).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$15 = H.t(()=>H.e(H.e(H.B$$fMonoidAny).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$16 = H.t(()=>H.e(H.e(H.B$$fMonoidList).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$2 = H.t(()=>H.e(H.e(H.B$$fMonoidEndo).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$3 = (dMonoid$0)=>H.e(H.e(H.a1(H.B$$fMonoidDual,dMonoid$0)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmappend$4 = (dNum$0)=>H.e(H.e(H.a1(H.B$$fMonoidSum,dNum$0)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmappend$5 = (dNum$0)=>H.e(H.e(H.a1(H.B$$fMonoidProduct,dNum$0)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmappend$6 = H.t(()=>H.e(H.e(H.B$$fMonoidFirst).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$7 = H.t(()=>H.e(H.e(H.B$$fMonoidLast).$p1Monoid).$3c_$3e_);
+  H.B$LynRtBase$$cmappend$8 = (dOrd$0)=>H.e(H.e(H.a1(H.B$$fMonoidMax,dOrd$0)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmappend$9 = (dOrd$0)=>H.e(H.e(H.a1(H.B$$fMonoidMin,dOrd$0)).$p1Monoid).$3c_$3e_;
+  H.B$LynRtBase$$cmax = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.T$$fOrdText).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtBase$$cmax$1 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdDown,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return y$3;}return x$2;};};
+  H.B$LynRtBase$$cmax$2 = (dIntegral$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdRatio,dIntegral$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return y$3;}return x$2;};};
+  H.B$LynRtBase$$cmax$3 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return y$3;}return x$2;};};
+  H.B$LynRtBase$$cmax$4 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt64).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtBase$$cmax$5 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdBool).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtBase$$cmax$6 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdChar).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtBase$$cmax$7 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdDouble).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtBase$$cmax$8 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInteger).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtBase$$cmax$9 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtBase$$cmaxBound = H.t(()=>H.a1(H.J$chrC,1114111));
+  H.B$LynRtBase$$cmaximum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("maximum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableList).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtBase$$cmconcat = (dMonoid$0)=>{const dMonoid$1=H.t(()=>H.a1(H.B$$fMonoidFun,dMonoid$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.B$LynRtBase$$cmconcat$1 = (l$0)=>H.a1(H.J$concatT,H.t(()=>H.a2(H.B$map,(ds$1)=>ds$1,l$0)));
+  H.B$LynRtBase$$cmconcat$10 = (eta$0)=>H.a(H.B$list_foldr,[H.t(()=>H.e(H.B$$fMonoidUnit).mappend),H.t(()=>H.e(H.B$$fMonoidUnit).mempty),eta$0]);
+  H.B$LynRtBase$$cmconcat$11 = (dMonoid$0,dMonoid$1)=>{const dMonoid$2=H.t(()=>H.a2(H.B$$fMonoidTuple2,dMonoid$0,dMonoid$1));return (eta$3)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$2).mappend),H.t(()=>H.e(dMonoid$2).mempty),eta$3]);};
+  H.B$LynRtBase$$cmconcat$12 = (dSemigroup$0)=>{const dMonoid$1=H.t(()=>H.a1(H.B$$fMonoidMaybe,dSemigroup$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.B$LynRtBase$$cmconcat$13 = (eta$0)=>H.a(H.B$list_foldr,[H.t(()=>H.e(H.B$$fMonoidOrdering).mappend),H.t(()=>H.e(H.B$$fMonoidOrdering).mempty),eta$0]);
+  H.B$LynRtBase$$cmconcat$14 = (eta$0)=>H.a(H.B$list_foldr,[H.t(()=>H.e(H.B$$fMonoidAll).mappend),H.t(()=>H.e(H.B$$fMonoidAll).mempty),eta$0]);
+  H.B$LynRtBase$$cmconcat$15 = (eta$0)=>H.a(H.B$list_foldr,[H.t(()=>H.e(H.B$$fMonoidAny).mappend),H.t(()=>H.e(H.B$$fMonoidAny).mempty),eta$0]);
+  H.B$LynRtBase$$cmconcat$16 = (l$0)=>{return H.a2(H.B$concat,H.B$$fFoldableList,H.t(()=>(()=>{const ds$1=(ds$2)=>{const ds$3=H.e(ds$2);if(ds$3.t===0){return H.n(0);}const ds$4=ds$3.a[0];const ds$5=ds$3.a[1];return H.c(1,[ds$4,H.t(()=>H.a1(ds$1,ds$5))]);};return H.a1(ds$1,l$0);})()));};
+  H.B$LynRtBase$$cmconcat$2 = (eta$0)=>H.a(H.B$list_foldr,[H.t(()=>H.e(H.B$$fMonoidEndo).mappend),H.t(()=>H.e(H.B$$fMonoidEndo).mempty),eta$0]);
+  H.B$LynRtBase$$cmconcat$3 = (dMonoid$0)=>{const dMonoid$1=H.t(()=>H.a1(H.B$$fMonoidDual,dMonoid$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.B$LynRtBase$$cmconcat$4 = (dNum$0)=>{const dMonoid$1=H.t(()=>H.a1(H.B$$fMonoidSum,dNum$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.B$LynRtBase$$cmconcat$5 = (dNum$0)=>{const dMonoid$1=H.t(()=>H.a1(H.B$$fMonoidProduct,dNum$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.B$LynRtBase$$cmconcat$6 = (eta$0)=>H.a(H.B$list_foldr,[H.t(()=>H.e(H.B$$fMonoidFirst).mappend),H.t(()=>H.e(H.B$$fMonoidFirst).mempty),eta$0]);
+  H.B$LynRtBase$$cmconcat$7 = (eta$0)=>H.a(H.B$list_foldr,[H.t(()=>H.e(H.B$$fMonoidLast).mappend),H.t(()=>H.e(H.B$$fMonoidLast).mempty),eta$0]);
+  H.B$LynRtBase$$cmconcat$8 = (dOrd$0)=>{const dMonoid$1=H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.B$LynRtBase$$cmconcat$9 = (dOrd$0)=>{const dMonoid$1=H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.B$LynRtBase$$cmempty = (dMonoid$0,ds$1)=>H.e(dMonoid$0).mempty;
+  H.B$LynRtBase$$cmempty$1 = H.t(()=>H.a1(H.J$packJ,H.n(0)));
+  H.B$LynRtBase$$cmempty$2 = (x$0)=>x$0;
+  H.B$LynRtBase$$cmempty$3 = (dNum$0)=>H.a1(H.e(dNum$0).fromInteger,0);
+  H.B$LynRtBase$$cmempty$4 = (dNum$0)=>H.a1(H.e(dNum$0).fromInteger,1);
+  H.B$LynRtBase$$cmempty$5 = (dOrd$0)=>H.n(0);
+  H.B$LynRtBase$$cmempty$6 = (dOrd$0)=>H.n(0);
+  H.B$LynRtBase$$cmempty$7 = (dMonoid$0,dMonoid$1)=>H.c(0,[H.t(()=>H.e(dMonoid$0).mempty),H.t(()=>H.e(dMonoid$1).mempty)]);
+  H.B$LynRtBase$$cmempty$8 = (dSemigroup$0)=>H.n(0);
+  H.B$LynRtBase$$cmin = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.T$$fOrdText).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtBase$$cmin$1 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdDown,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return x$2;}return y$3;};};
+  H.B$LynRtBase$$cmin$2 = (dIntegral$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdRatio,dIntegral$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return x$2;}return y$3;};};
+  H.B$LynRtBase$$cmin$3 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return x$2;}return y$3;};};
+  H.B$LynRtBase$$cmin$4 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt64).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtBase$$cmin$5 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdBool).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtBase$$cmin$6 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdChar).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtBase$$cmin$7 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdDouble).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtBase$$cmin$8 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInteger).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtBase$$cmin$9 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtBase$$cminBound = H.t(()=>H.a1(H.J$chrC,0));
+  H.B$LynRtBase$$cminimum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("minimum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableList).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtBase$$cmod = (ds$0,ds$1)=>H.a2(H.J$modInt,ds$0,ds$1);
+  H.B$LynRtBase$$cmod$1 = (ds$0,ds$1)=>H.a2(H.J$modInteger,ds$0,ds$1);
+  H.B$LynRtBase$$cmplus = H.t(()=>H.e(H.e(H.B$$fMonadPlusMaybe).$p1MonadPlus).$3c_$7c_$3e_);
+  H.B$LynRtBase$$cmplus$1 = H.t(()=>H.e(H.e(H.B$$fMonadPlusList).$p1MonadPlus).$3c_$7c_$3e_);
+  H.B$LynRtBase$$cmzero = H.t(()=>H.e(H.e(H.B$$fMonadPlusMaybe).$p1MonadPlus).empty);
+  H.B$LynRtBase$$cmzero$1 = H.t(()=>H.e(H.e(H.B$$fMonadPlusList).$p1MonadPlus).empty);
+  H.B$LynRtBase$$cnegate = (ds$0)=>H.a2(H.J$subInt,0,ds$0);
+  H.B$LynRtBase$$cnegate$1 = (ds$0)=>H.a2(H.J$subInteger,0,ds$0);
+  H.B$LynRtBase$$cnegate$2 = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (ds$2)=>{const wild$3=H.e(ds$2);const a$4=wild$3.a[0];const b$5=wild$3.a[1];return H.c(0,[H.e(H.a1(H.e(dNum$1).negate,a$4)),H.e(b$5)]);};};
+  H.B$LynRtBase$$cnegate$3 = (ds$0)=>H.a2(H.J$mathD,"neg",ds$0);
+  H.B$LynRtBase$$cnull = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return true;}return false;};
+  H.B$LynRtBase$$cp1Monoid = (dMonoid$0)=>H.a1(H.B$$fSemigroupFun,H.t(()=>H.e(dMonoid$0).$p1Monoid));
+  H.B$LynRtBase$$cp1Monoid$1 = (dMonoid$0)=>H.a1(H.B$$fSemigroupDual,H.t(()=>H.e(dMonoid$0).$p1Monoid));
+  H.B$LynRtBase$$cp1Monoid$2 = (dMonoid$0,dMonoid$1)=>H.a2(H.B$$fSemigroupTuple2,H.t(()=>H.e(dMonoid$0).$p1Monoid),H.t(()=>H.e(dMonoid$1).$p1Monoid));
+  H.B$LynRtBase$$cp1Ord = (dOrd$0)=>H.a1(H.B$$fEqDown,H.t(()=>H.e(dOrd$0).$p1Ord));
+  H.B$LynRtBase$$cp1Ord$1 = (dIntegral$0)=>H.a1(H.B$$fEqRatio,H.t(()=>H.e(H.e(H.e(dIntegral$0).$p1Integral).$p2Real).$p1Ord));
+  H.B$LynRtBase$$cp1Ord$2 = (dOrd$0)=>H.a1(H.B$$fEqList,H.t(()=>H.e(dOrd$0).$p1Ord));
+  H.B$LynRtBase$$cpi = H.t(()=>H.a2(H.J$mathD,"pi",0));
+  H.B$LynRtBase$$cpred = (ds$0)=>H.a2(H.J$subInt,ds$0,1);
+  H.B$LynRtBase$$cpred$1 = (ds$0)=>H.a2(H.J$subInteger,ds$0,1);
+  H.B$LynRtBase$$cpred$2 = (ds$0)=>H.a2(H.J$subD,ds$0,1);
+  H.B$LynRtBase$$cpred$3 = (ds$0)=>H.a1(H.J$chrC,H.t(()=>H.a2(H.J$subInt,H.t(()=>H.a1(H.J$ordC,ds$0)),1)));
+  H.B$LynRtBase$$cpred$4 = (ds$0)=>{if(H.e(ds$0)){return false;}return H.a1(H.J$failJ,H.s("Prelude.Enum.Bool.pred: bad argument"));};
+  H.B$LynRtBase$$cproduct = (dNum$0,ds$1)=>H.a(H.B$listFoldl,[H.t(()=>H.e(dNum$0).$2a_),H.t(()=>H.a1(H.e(dNum$0).fromInteger,1)),ds$1]);
+  H.B$LynRtBase$$cproperFraction = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (ds$2)=>{const n$3=H.t(()=>H.a1(H.J$truncD,ds$2));return H.c(0,[H.t(()=>H.a1(H.e(dNum$1).fromInteger,n$3)),H.t(()=>H.a2(H.J$subD,ds$2,H.t(()=>H.a1(H.J$intD,n$3))))]);};};
+  H.B$LynRtBase$$cproperFraction$1 = (dIntegral$0,dIntegral$1)=>{const dNum$2=H.t(()=>H.e(H.e(dIntegral$1).$p1Integral).$p1Real);return (ds$3)=>{const wild$4=H.e(ds$3);const a$5=wild$4.a[0];const b$6=wild$4.a[1];return H.c(0,[H.t(()=>H.a1(H.e(dNum$2).fromInteger,H.t(()=>H.a1(H.e(dIntegral$0).toInteger,H.t(()=>H.a2(H.e(dIntegral$0).quot,a$5,b$6)))))),H.t(()=>H.c(0,[H.e(H.a2(H.e(dIntegral$0).rem,a$5,b$6)),H.e(b$6)]))]);};};
+  H.B$LynRtBase$$cpure = (x$0)=>H.c(1,[x$0,H.n(0)]);
+  H.B$LynRtBase$$cpure$1 = (a$0,ds$1)=>a$0;
+  H.B$LynRtBase$$cpure$2 = (a$0)=>H.a1(H.J$pureIO,a$0);
+  H.B$LynRtBase$$cpure$3 = (ds$0)=>ds$0;
+  H.B$LynRtBase$$cpure$4 = (a$0)=>H.c(1,[a$0]);
+  H.B$LynRtBase$$cpure$5 = (a$0)=>H.c(1,[a$0]);
+  H.B$LynRtBase$$cquot = (ds$0,ds$1)=>H.a2(H.J$quotInt,ds$0,ds$1);
+  H.B$LynRtBase$$cquot$1 = (ds$0,ds$1)=>H.a2(H.J$quotInteger,ds$0,ds$1);
+  H.B$LynRtBase$$cquotRem = (a$0,b$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.B$$fIntegralInteger).quot,a$0,b$1)),H.t(()=>H.a2(H.e(H.B$$fIntegralInteger).rem,a$0,b$1))]);
+  H.B$LynRtBase$$cquotRem$1 = (a$0,b$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.B$$fIntegralInt).quot,a$0,b$1)),H.t(()=>H.a2(H.e(H.B$$fIntegralInt).rem,a$0,b$1))]);
+  H.B$LynRtBase$$crecip = (ds$0)=>H.a2(H.J$divD,1,ds$0);
+  H.B$LynRtBase$$crecip$1 = (dIntegral$0,ds$1)=>{const wild$2=H.e(ds$1);const a$3=wild$2.a[0];const b$4=wild$2.a[1];return H.a(H.B$$25_,[dIntegral$0,b$4,a$3]);};
+  H.B$LynRtBase$$crem = (ds$0,ds$1)=>H.a2(H.J$remInt,ds$0,ds$1);
+  H.B$LynRtBase$$crem$1 = (ds$0,ds$1)=>H.a2(H.J$remInteger,ds$0,ds$1);
+  H.B$LynRtBase$$creturn = H.t(()=>H.e(H.e(H.B$$fMonadFun).$p1Monad).pure);
+  H.B$LynRtBase$$creturn$1 = H.t(()=>H.e(H.e(H.B$$fMonadIO).$p1Monad).pure);
+  H.B$LynRtBase$$creturn$2 = H.t(()=>H.e(H.e(H.B$$fMonadIdentity).$p1Monad).pure);
+  H.B$LynRtBase$$creturn$3 = H.t(()=>H.e(H.e(H.B$$fMonadEither).$p1Monad).pure);
+  H.B$LynRtBase$$creturn$4 = H.t(()=>H.e(H.e(H.B$$fMonadMaybe).$p1Monad).pure);
+  H.B$LynRtBase$$creturn$5 = H.t(()=>H.e(H.e(H.B$$fMonadList).$p1Monad).pure);
+  H.B$LynRtBase$$cround = (dIntegral$0,dIntegral$1)=>{const dRealFrac$2=H.t(()=>H.a1(H.B$$fRealFracRatio,dIntegral$0));return (eta1$3)=>{const dReal$4=H.t(()=>H.e(dRealFrac$2).$p1RealFrac);const dNum$5=H.t(()=>H.e(dReal$4).$p1Real);const dOrd$6=H.t(()=>H.e(dReal$4).$p2Real);const dEq$7=H.t(()=>H.e(dOrd$6).$p1Ord);const dReal1$8=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$9=H.t(()=>H.e(dReal1$8).$p1Real);const ds$10=H.t(()=>H.a2(H.e(dRealFrac$2).properFraction,dIntegral$1,eta1$3));const n$14=H.t(()=>(()=>{const wild$11=H.e(ds$10);const n1$12=wild$11.a[0];return n1$12;})());const r$18=H.t(()=>(()=>{const wild$15=H.e(ds$10);const r1$17=wild$15.a[1];return r1$17;})());const ds1$19=H.t(()=>H.a1(H.e(dNum$5).signum,H.t(()=>H.a2(H.e(dNum$5).$2d_,H.t(()=>H.a1(H.e(dNum$5).abs,r$18)),H.t(()=>H.a1(H.e(H.e(dRealFrac$2).$p2RealFrac).fromRational,H.t(()=>H.c(0,[1,2]))))))));const m$20=H.t(()=>(H.e(H.a2(H.e(dOrd$6).$3c_,r$18,H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))?H.a2(H.e(dNum1$9).$2d_,n$14,H.t(()=>H.a1(H.e(dNum1$9).fromInteger,1))):H.a2(H.e(dNum1$9).$2b_,n$14,H.t(()=>H.a1(H.e(dNum1$9).fromInteger,1)))));if(H.e(H.a2(H.e(dEq$7).$3d_$3d_,ds1$19,H.t(()=>H.a1(H.e(dNum$5).negate,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))))){return n$14;}if(H.e(H.a2(H.e(dEq$7).$3d_$3d_,ds1$19,H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){if(H.e(H.a2(H.B$even,dIntegral$1,n$14))){return n$14;}return m$20;}if(H.e(H.a2(H.e(dEq$7).$3d_$3d_,ds1$19,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return m$20;}return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("round default defn: Bad value"))]))))));};};
+  H.B$LynRtBase$$cround$1 = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (ds$2)=>H.a1(H.e(dNum$1).fromInteger,H.t(()=>H.a1(H.J$truncD,H.t(()=>H.a2(H.J$mathD,"even",ds$2)))));};
+  H.B$LynRtBase$$cscaleFloat = (ds$0,x$1)=>x$1;
+  H.B$LynRtBase$$csconcat = (dSemigroup$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.B$$fSemigroupFun,dSemigroup$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.B$LynRtBase$$csconcat$1 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$10 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupUnit).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$11 = (dSemigroup$0,dSemigroup$1)=>{const dSemigroup$2=H.t(()=>H.a2(H.B$$fSemigroupTuple2,dSemigroup$0,dSemigroup$1));return (ds$3)=>{const wild$4=H.e(ds$3);const a1$5=wild$4.a[0];const as$6=wild$4.a[1];const go1$7=(b$8,ds1$9)=>{const wild1$10=H.e(ds1$9);if(wild1$10.t===0){return b$8;}const c$11=wild1$10.a[0];const cs$12=wild1$10.a[1];return H.a2(H.e(dSemigroup$2).$3c_$3e_,b$8,H.t(()=>H.a2(go1$7,c$11,cs$12)));};return H.a2(go1$7,a1$5,as$6);};};
+  H.B$LynRtBase$$csconcat$12 = (dSemigroup$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.B$$fSemigroupMaybe,dSemigroup$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.B$LynRtBase$$csconcat$13 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupOrdering).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$14 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupAll).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$15 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupAny).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$16 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupList).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$2 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupEndo).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$3 = (dSemigroup$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.B$$fSemigroupDual,dSemigroup$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.B$LynRtBase$$csconcat$4 = (dNum$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.B$$fSemigroupSum,dNum$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.B$LynRtBase$$csconcat$5 = (dNum$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.B$$fSemigroupProduct,dNum$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.B$LynRtBase$$csconcat$6 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupFirst).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$7 = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.B$$fSemigroupLast).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.B$LynRtBase$$csconcat$8 = (dOrd$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.B$$fSemigroupMax,dOrd$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.B$LynRtBase$$csconcat$9 = (dOrd$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.B$$fSemigroupMin,dOrd$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.B$LynRtBase$$csequence = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableList).sequenceA,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtBase$$csequenceA = (dApplicative$0)=>H.a2(H.e(H.B$$fTraversableList).traverse,dApplicative$0,H.B$id);
+  H.B$LynRtBase$$cshow = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowList,dShow$0));return (x$2)=>H.a(H.e(dShow$1).showsPrec,[0,x$2,H.n(0)]);};
+  H.B$LynRtBase$$cshow$1 = (ds$0)=>H.a1(H.J$showInt,H.t(()=>H.a1(H.J$fromInt,ds$0)));
+  H.B$LynRtBase$$cshow$10 = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowNonEmpty,dShow$0));return (x$2)=>H.a(H.e(dShow$1).showsPrec,[0,x$2,H.n(0)]);};
+  H.B$LynRtBase$$cshow$11 = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowSum,dShow$0));return (x$2)=>H.a(H.e(dShow$1).showsPrec,[0,x$2,H.n(0)]);};
+  H.B$LynRtBase$$cshow$12 = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowRatio,dShow$0));return (x$2)=>H.a(H.e(dShow$1).showsPrec,[0,x$2,H.n(0)]);};
+  H.B$LynRtBase$$cshow$13 = (x$0)=>H.a(H.e(H.B$$fShowChar).showsPrec,[0,x$0,H.n(0)]);
+  H.B$LynRtBase$$cshow$2 = (ds$0)=>H.a1(H.J$showInt,ds$0);
+  H.B$LynRtBase$$cshow$3 = (ds$0)=>H.a1(H.J$showD,ds$0);
+  H.B$LynRtBase$$cshow$4 = (x$0)=>H.a(H.e(H.B$$fShowUnit).showsPrec,[0,x$0,H.n(0)]);
+  H.B$LynRtBase$$cshow$5 = (x$0)=>H.a(H.e(H.B$$fShowBool).showsPrec,[0,x$0,H.n(0)]);
+  H.B$LynRtBase$$cshow$6 = (dShow$0,dShow$1,dShow$2,dShow$3)=>{const dShow$4=H.t(()=>H.a(H.B$$fShowTuple4,[dShow$0,dShow$1,dShow$2,dShow$3]));return (x$5)=>H.a(H.e(dShow$4).showsPrec,[0,x$5,H.n(0)]);};
+  H.B$LynRtBase$$cshow$7 = (dShow$0,dShow$1,dShow$2)=>{const dShow$3=H.t(()=>H.a(H.B$$fShowTuple3,[dShow$0,dShow$1,dShow$2]));return (x$4)=>H.a(H.e(dShow$3).showsPrec,[0,x$4,H.n(0)]);};
+  H.B$LynRtBase$$cshow$8 = (dShow$0,dShow$1)=>{const dShow$2=H.t(()=>H.a2(H.B$$fShowTuple2,dShow$0,dShow$1));return (x$3)=>H.a(H.e(dShow$2).showsPrec,[0,x$3,H.n(0)]);};
+  H.B$LynRtBase$$cshow$9 = (x$0)=>H.a(H.e(H.T$$fShowText).showsPrec,[0,x$0,H.n(0)]);
+  H.B$LynRtBase$$cshowList = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowList,dShow$0));return (ls$2,s$3)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$1).showsPrec,0)),ls$2,s$3]);};
+  H.B$LynRtBase$$cshowList$1 = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.B$$fShowUnit).showsPrec,0)),ls$0,s$1]);
+  H.B$LynRtBase$$cshowList$10 = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.B$$fShowDouble).showsPrec,0)),ls$0,s$1]);
+  H.B$LynRtBase$$cshowList$11 = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.B$$fShowInteger).showsPrec,0)),ls$0,s$1]);
+  H.B$LynRtBase$$cshowList$12 = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.B$$fShowInt).showsPrec,0)),ls$0,s$1]);
+  H.B$LynRtBase$$cshowList$13 = (l$0,s$1)=>{const guardDigits$13=(c$2,out$3,r$4)=>{const fail$6=(ds$5)=>out$3;const wild$7=H.e(r$4);if(wild$7.t===1){const d$8=wild$7.a[0];if(H.e(H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,H.t(()=>H.a1(H.J$ordC,c$2)),126)),H.t(()=>H.a1(H.B$isDigit,d$8))))){return H.a2(H.B$$2b_$2b_,H.s("\\&"),out$3);}const wild$10=H.e(d$8);const ds$11=wild$10;const ds$12=H.e(ds$11);if(ds$12===72){if(H.e(H.a2(H.J$same,H.t(()=>H.a1(H.J$ordC,c$2)),14))){return H.a2(H.B$$2b_$2b_,H.s("\\&"),out$3);}return H.a1(fail$6,H.n(0));}return H.a1(fail$6,H.n(0));}return H.a1(fail$6,H.n(0));};return H.c(1,[34,H.t(()=>(()=>{const go$14=(ds$15)=>{const wild$16=H.e(ds$15);if(wild$16.t===0){return H.c(1,[34,s$1]);}const c$17=wild$16.a[0];const r$18=wild$16.a[1];if(H.e(H.a2(H.J$same,H.t(()=>H.a1(H.J$ordC,c$17)),34))){return H.c(1,[92,H.c(1,[34,H.t(()=>H.a1(go$14,r$18))])]);}return H.a2(H.B$litChar,c$17,H.t(()=>H.a(guardDigits$13,[c$17,H.t(()=>H.a1(go$14,r$18)),r$18])));};return H.a1(go$14,H.t(()=>H.a2(H.B$map,(ds$19)=>ds$19,l$0)));})())]);};
+  H.B$LynRtBase$$cshowList$2 = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.B$$fShowBool).showsPrec,0)),ls$0,s$1]);
+  H.B$LynRtBase$$cshowList$3 = (dShow$0,dShow$1,dShow$2,dShow$3)=>{const dShow$4=H.t(()=>H.a(H.B$$fShowTuple4,[dShow$0,dShow$1,dShow$2,dShow$3]));return (ls$5,s$6)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$4).showsPrec,0)),ls$5,s$6]);};
+  H.B$LynRtBase$$cshowList$4 = (dShow$0,dShow$1,dShow$2)=>{const dShow$3=H.t(()=>H.a(H.B$$fShowTuple3,[dShow$0,dShow$1,dShow$2]));return (ls$4,s$5)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$3).showsPrec,0)),ls$4,s$5]);};
+  H.B$LynRtBase$$cshowList$5 = (dShow$0,dShow$1)=>{const dShow$2=H.t(()=>H.a2(H.B$$fShowTuple2,dShow$0,dShow$1));return (ls$3,s$4)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$2).showsPrec,0)),ls$3,s$4]);};
+  H.B$LynRtBase$$cshowList$6 = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.T$$fShowText).showsPrec,0)),ls$0,s$1]);
+  H.B$LynRtBase$$cshowList$7 = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowNonEmpty,dShow$0));return (ls$2,s$3)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$1).showsPrec,0)),ls$2,s$3]);};
+  H.B$LynRtBase$$cshowList$8 = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowSum,dShow$0));return (ls$2,s$3)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$1).showsPrec,0)),ls$2,s$3]);};
+  H.B$LynRtBase$$cshowList$9 = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowRatio,dShow$0));return (ls$2,s$3)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$1).showsPrec,0)),ls$2,s$3]);};
+  H.B$LynRtBase$$cshowsPrec = (dShow$0,ds$1,ds$2)=>H.a1(H.e(dShow$0).showList,ds$2);
+  H.B$LynRtBase$$cshowsPrec$1 = (ds$0,ds$1,s$2)=>H.a2(H.B$$2b_$2b_,H.s("()"),s$2);
+  H.B$LynRtBase$$cshowsPrec$10 = (ds$0,ds$1,s$2)=>{if(H.e(H.a2(H.J$same,H.t(()=>H.a1(H.J$ordC,ds$1)),39))){return H.a2(H.B$$2b_$2b_,H.s("'\\''"),s$2);}return H.c(1,[39,H.t(()=>H.a2(H.B$litChar,ds$1,H.c(1,[39,s$2])))]);};
+  H.B$LynRtBase$$cshowsPrec$11 = (p$0,ds$1)=>H.a(H.B$showNum,[H.t(()=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.J$less,ds$1,0)),H.t(()=>H.a1(H.J$isNegZeroD,ds$1)))),p$0,H.t(()=>H.a1(H.J$showD,ds$1))]);
+  H.B$LynRtBase$$cshowsPrec$12 = (p$0,ds$1)=>H.a(H.B$showNum,[H.t(()=>H.a2(H.J$less,ds$1,0)),p$0,H.t(()=>H.a1(H.J$showInt,ds$1))]);
+  H.B$LynRtBase$$cshowsPrec$13 = (p$0,ds$1)=>H.a(H.B$showNum,[H.t(()=>H.a2(H.J$less,ds$1,0)),p$0,H.t(()=>H.a1(H.J$showInt,H.t(()=>H.a1(H.J$fromInt,ds$1))))]);
+  H.B$LynRtBase$$cshowsPrec$2 = (ds$0,ds$1,s$2)=>H.a2(H.B$$2b_$2b_,H.t(()=>(H.e(ds$1)?H.s("True"):H.s("False"))),s$2);
+  H.B$LynRtBase$$cshowsPrec$3 = (dShow$0,dShow$1,dShow$2,dShow$3,ds$4,ds$5)=>{const wild$6=H.e(ds$5);const a$7=wild$6.a[0];const b$8=wild$6.a[1];const c$9=wild$6.a[2];const d$10=wild$6.a[3];return H.a1(H.B$showTuple,H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$0,a$7)),H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$1,b$8)),H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$2,c$9)),H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$3,d$10)),H.n(0)])])])]));};
+  H.B$LynRtBase$$cshowsPrec$4 = (dShow$0,dShow$1,dShow$2,ds$3,ds$4)=>{const wild$5=H.e(ds$4);const a$6=wild$5.a[0];const b$7=wild$5.a[1];const c$8=wild$5.a[2];return H.a1(H.B$showTuple,H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$0,a$6)),H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$1,b$7)),H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$2,c$8)),H.n(0)])])]));};
+  H.B$LynRtBase$$cshowsPrec$5 = (dShow$0,dShow$1,ds$2,ds$3)=>{const wild$4=H.e(ds$3);const a$5=wild$4.a[0];const b$6=wild$4.a[1];return H.a1(H.B$showTuple,H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$0,a$5)),H.c(1,[H.t(()=>H.a2(H.B$shows,dShow$1,b$6)),H.n(0)])]));};
+  H.B$LynRtBase$$cshowsPrec$6 = H.t(()=>(()=>{const dShow$0=H.t(()=>H.a1(H.B$$fShowList,H.B$$fShowChar));return (p$1,ds$2)=>H.a2(H.e(dShow$0).showsPrec,p$1,H.t(()=>H.a1(H.J$unpackJ,ds$2)));})());
+  H.B$LynRtBase$$cshowsPrec$7 = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowList,dShow$0));return (p$2,ds$3)=>{const wild$4=H.e(ds$3);const a$5=wild$4.a[0];const l$6=wild$4.a[1];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,p$2,5)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a2(H.e(dShow$0).showsPrec,6,a$5)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$$2b_$2b_,H.s(" :| "))),H.t(()=>H.a2(H.e(dShow$1).showsPrec,6,l$6)))))));};};
+  H.B$LynRtBase$$cshowsPrec$8 = (dShow$0,d$1,ds$2)=>{return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,d$1,10)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$$2b_$2b_,H.s("Sum {getSum = "))),H.t(()=>H.a2(H.B$$,H.t(()=>H.a2(H.e(dShow$0).showsPrec,0,ds$2)),H.t(()=>(()=>{const ds$3=125;return (ds$4)=>H.c(1,[ds$3,ds$4]);})()))))));};
+  H.B$LynRtBase$$cshowsPrec$9 = (dShow$0,p$1,ds$2)=>{const wild$3=H.e(ds$2);const a$4=wild$3.a[0];const b$5=wild$3.a[1];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,p$1,7)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a2(H.e(dShow$0).showsPrec,8,a$4)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$$2b_$2b_,H.s(" % "))),H.t(()=>H.a2(H.e(dShow$0).showsPrec,8,b$5)))))));};
+  H.B$LynRtBase$$csignificand = (x$0)=>x$0;
+  H.B$LynRtBase$$csignum = (ds$0)=>{if(H.e(H.a2(H.J$less,ds$0,0))){return H.a2(H.J$subInt,0,1);}if(H.e(H.a2(H.J$same,ds$0,0))){return 0;}return 1;};
+  H.B$LynRtBase$$csignum$1 = (ds$0)=>{if(H.e(H.a2(H.J$less,ds$0,0))){return H.a2(H.J$subInteger,0,1);}if(H.e(H.a2(H.J$same,ds$0,0))){return 0;}return 1;};
+  H.B$LynRtBase$$csignum$2 = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (ds$3)=>{const wild$4=H.e(ds$3);const a$5=wild$4.a[0];return H.c(0,[H.e(H.a1(H.e(dNum$2).signum,a$5)),H.e(H.a1(H.e(dNum$2).fromInteger,1))]);};};
+  H.B$LynRtBase$$csignum$3 = (ds$0)=>H.a2(H.J$mathD,"sign",ds$0);
+  H.B$LynRtBase$$csin = (ds$0)=>H.a2(H.J$mathD,"sin",ds$0);
+  H.B$LynRtBase$$csinh = (ds$0)=>H.a2(H.J$mathD,"sinh",ds$0);
+  H.B$LynRtBase$$csome = (eta$0)=>{const dApplicative$1=H.t(()=>H.e(H.B$$fAlternativeList).$p1Alternative);const some_v$2=H.t(()=>H.a(H.e(dApplicative$1).liftA2,[(ds$3,ds1$4)=>H.c(1,[ds$3,ds1$4]),eta$0,H.t(()=>H.a2(H.e(H.B$$fAlternativeList).$3c_$7c_$3e_,some_v$2,H.t(()=>H.a1(H.e(dApplicative$1).pure,H.n(0)))))]));return some_v$2;};
+  H.B$LynRtBase$$csome$1 = (eta$0)=>{const dApplicative$1=H.t(()=>H.e(H.B$$fAlternativeMaybe).$p1Alternative);const some_v$2=H.t(()=>H.a(H.e(dApplicative$1).liftA2,[(ds$3,ds1$4)=>H.c(1,[ds$3,ds1$4]),eta$0,H.t(()=>H.a2(H.e(H.B$$fAlternativeMaybe).$3c_$7c_$3e_,some_v$2,H.t(()=>H.a1(H.e(dApplicative$1).pure,H.n(0)))))]));return some_v$2;};
+  H.B$LynRtBase$$csqrt = (ds$0)=>H.a2(H.J$mathD,"sqrt",ds$0);
+  H.B$LynRtBase$$cstimes = (dSemigroup$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.B$$fSemigroupFun,dSemigroup$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.B$LynRtBase$$cstimes$1 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$10 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupUnit).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupUnit).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupUnit).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupUnit).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupUnit).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupUnit).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$11 = (dSemigroup$0,dSemigroup$1,dIntegral$2)=>{const dSemigroup$3=H.t(()=>H.a2(H.B$$fSemigroupTuple2,dSemigroup$0,dSemigroup$1));return (eta$4,eta1$5)=>{const dReal$6=H.t(()=>H.e(dIntegral$2).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$6).$p2Real).$3c_$3d_,eta$4,H.t(()=>H.a1(H.e(H.e(dReal$6).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$7=H.t(()=>H.e(dIntegral$2).$p1Integral);const dNum$8=H.t(()=>H.e(dReal1$7).$p1Real);const dEq$9=H.t(()=>H.e(dReal1$7).$p2Real);const dEq1$10=H.t(()=>H.e(dEq$9).$p1Ord);const f$11=(p12_1,p12_2)=>{for(;;){const x$13=p12_1,y$14=p12_2;if(H.e(H.a2(H.e(dEq1$10).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$2).rem,y$14,H.t(()=>H.a1(H.e(dNum$8).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$8).fromInteger,0))))){const q15_1=H.t(()=>H.a2(H.e(dSemigroup$3).$3c_$3e_,x$13,x$13)),q15_2=H.t(()=>H.a2(H.e(dIntegral$2).quot,y$14,H.t(()=>H.a1(H.e(dNum$8).fromInteger,2))));p12_1=q15_1;p12_2=q15_2;continue;}if(H.e(H.a2(H.e(dEq1$10).$3d_$3d_,y$14,H.t(()=>H.a1(H.e(dNum$8).fromInteger,1))))){return x$13;}const dReal2$16=H.t(()=>H.e(dIntegral$2).$p1Integral);const dNum1$17=H.t(()=>H.e(dReal2$16).$p1Real);const dEq2$18=H.t(()=>H.e(dReal2$16).$p2Real);const dEq3$19=H.t(()=>H.e(dEq2$18).$p1Ord);const g$20=(p21_1,p21_2,p21_3)=>{for(;;){const x1$22=p21_1,y1$23=p21_2,z$24=p21_3;if(H.e(H.a2(H.e(dEq3$19).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$2).rem,y1$23,H.t(()=>H.a1(H.e(dNum1$17).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$17).fromInteger,0))))){const q25_1=H.t(()=>H.a2(H.e(dSemigroup$3).$3c_$3e_,x1$22,x1$22)),q25_2=H.t(()=>H.a2(H.e(dIntegral$2).quot,y1$23,H.t(()=>H.a1(H.e(dNum1$17).fromInteger,2)))),q25_3=z$24;p21_1=q25_1;p21_2=q25_2;p21_3=q25_3;continue;}if(H.e(H.a2(H.e(dEq3$19).$3d_$3d_,y1$23,H.t(()=>H.a1(H.e(dNum1$17).fromInteger,1))))){return H.a2(H.e(dSemigroup$3).$3c_$3e_,x1$22,z$24);}const q26_1=H.t(()=>H.a2(H.e(dSemigroup$3).$3c_$3e_,x1$22,x1$22)),q26_2=H.t(()=>H.a2(H.e(dIntegral$2).quot,y1$23,H.t(()=>H.a1(H.e(dNum1$17).fromInteger,2)))),q26_3=H.t(()=>H.a2(H.e(dSemigroup$3).$3c_$3e_,x1$22,z$24));p21_1=q26_1;p21_2=q26_2;p21_3=q26_3;continue;}};return H.a(g$20,[H.t(()=>H.a2(H.e(dSemigroup$3).$3c_$3e_,x$13,x$13)),H.t(()=>H.a2(H.e(dIntegral$2).quot,y$14,H.t(()=>H.a1(H.e(dNum$8).fromInteger,2)))),x$13]);}};return H.a2(f$11,eta1$5,eta$4);};};
+  H.B$LynRtBase$$cstimes$12 = (dSemigroup$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.B$$fSemigroupMaybe,dSemigroup$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.B$LynRtBase$$cstimes$13 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupOrdering).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupOrdering).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupOrdering).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupOrdering).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupOrdering).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupOrdering).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$14 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupAll).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupAll).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupAll).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupAll).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupAll).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupAll).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$15 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupAny).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupAny).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupAny).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupAny).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupAny).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupAny).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$16 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupList).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupList).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupList).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupList).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupList).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupList).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$2 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupEndo).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupEndo).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupEndo).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupEndo).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupEndo).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupEndo).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$3 = (dSemigroup$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.B$$fSemigroupDual,dSemigroup$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.B$LynRtBase$$cstimes$4 = (dNum$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.B$$fSemigroupSum,dNum$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.B$LynRtBase$$cstimes$5 = (dNum$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.B$$fSemigroupProduct,dNum$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.B$LynRtBase$$cstimes$6 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupFirst).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupFirst).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupFirst).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupFirst).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupFirst).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupFirst).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$7 = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupLast).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupLast).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.B$$fSemigroupLast).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.B$$fSemigroupLast).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.B$$fSemigroupLast).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.B$$fSemigroupLast).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.B$LynRtBase$$cstimes$8 = (dOrd$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.B$$fSemigroupMax,dOrd$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.B$LynRtBase$$cstimes$9 = (dOrd$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.B$$fSemigroupMin,dOrd$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.B$LynRtBase$$csucc = (ds$0)=>H.a2(H.J$addInt,ds$0,1);
+  H.B$LynRtBase$$csucc$1 = (ds$0)=>H.a2(H.J$addInteger,ds$0,1);
+  H.B$LynRtBase$$csucc$2 = (ds$0)=>H.a2(H.J$addD,ds$0,1);
+  H.B$LynRtBase$$csucc$3 = (ds$0)=>H.a1(H.J$chrC,H.t(()=>H.a2(H.J$addInt,H.t(()=>H.a1(H.J$ordC,ds$0)),1)));
+  H.B$LynRtBase$$csucc$4 = (ds$0)=>{if(H.e(ds$0)){return H.a1(H.J$failJ,H.s("Prelude.Enum.Bool.succ: bad argument"));}return true;};
+  H.B$LynRtBase$$csum = (dNum$0,ds$1)=>H.a(H.B$listFoldl,[H.t(()=>H.e(dNum$0).$2b_),H.t(()=>H.a1(H.e(dNum$0).fromInteger,0)),ds$1]);
+  H.B$LynRtBase$$ctan = (ds$0)=>H.a2(H.J$mathD,"tan",ds$0);
+  H.B$LynRtBase$$ctanh = (ds$0)=>H.a2(H.J$mathD,"tanh",ds$0);
+  H.B$LynRtBase$$ctoEnum = (ds$0)=>ds$0;
+  H.B$LynRtBase$$ctoEnum$1 = (n$0)=>H.a1(H.J$fromInt,n$0);
+  H.B$LynRtBase$$ctoEnum$2 = (n$0)=>H.a1(H.J$intD,H.t(()=>H.a1(H.J$fromInt,n$0)));
+  H.B$LynRtBase$$ctoEnum$3 = (n$0)=>H.a1(H.J$chrC,n$0);
+  H.B$LynRtBase$$ctoEnum$4 = (n$0)=>{if(H.e(H.a2(H.J$same,n$0,0))){return false;}if(H.e(H.a2(H.J$same,n$0,1))){return true;}return H.a1(H.J$failJ,H.s("Prelude.Enum.Bool.toEnum: bad argument"));};
+  H.B$LynRtBase$$ctoInteger = (ds$0)=>H.a1(H.J$fromInt,ds$0);
+  H.B$LynRtBase$$ctoInteger$1 = (ds$0)=>ds$0;
+  H.B$LynRtBase$$ctoList = (ds$0)=>ds$0;
+  H.B$LynRtBase$$ctoRational = (ds$0)=>H.c(0,[H.e(H.a1(H.J$fromInt,ds$0)),H.e(1)]);
+  H.B$LynRtBase$$ctoRational$1 = (ds$0)=>H.c(0,[H.e(ds$0),H.e(1)]);
+  H.B$LynRtBase$$ctoRational$2 = (ds$0)=>H.c(0,[H.e(H.a1(H.J$numerD,ds$0)),H.e(H.a1(H.J$denomD,ds$0))]);
+  H.B$LynRtBase$$ctoRational$3 = (dIntegral$0,ds$1)=>{const wild$2=H.e(ds$1);const a$3=wild$2.a[0];const b$4=wild$2.a[1];return H.c(0,[H.e(H.a1(H.e(dIntegral$0).toInteger,a$3)),H.e(H.a1(H.e(dIntegral$0).toInteger,b$4))]);};
+  H.B$LynRtBase$$ctraverse = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (f$2,ds$3)=>H.a2(H.e(dFunctor$1).fmap,(ds$4)=>ds$4,H.t(()=>H.a(H.B$list_foldr,[(x$5,r$6)=>H.a(H.e(dApplicative$0).liftA2,[(ds$7,ds$8)=>H.c(1,[ds$7,ds$8]),H.t(()=>H.a1(f$2,x$5)),r$6]),H.t(()=>H.a1(H.e(dApplicative$0).pure,H.n(0))),ds$3])));};
+  H.B$LynRtBase$$ctruncate = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (ds$2)=>H.a1(H.e(dNum$1).fromInteger,H.t(()=>H.a1(H.J$truncD,ds$2)));};
+  H.B$LynRtBase$$ctruncate$1 = (dIntegral$0,dIntegral$1)=>{const dRealFrac$2=H.t(()=>H.a1(H.B$$fRealFracRatio,dIntegral$0));return (x$3)=>{const wild$4=H.e(H.a2(H.e(dRealFrac$2).properFraction,dIntegral$1,x$3));const m$5=wild$4.a[0];return m$5;};};
+  H.B$LynRtTypes$$c$2f_$3d_ = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.B$$fEqMaybe,dEq$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,x$2,y$3))){return false;}return true;};};
+  H.B$LynRtTypes$$c$2f_$3d_$1 = (dEq$0,dEq$1)=>{const dEq$2=H.t(()=>H.a2(H.B$$fEqEither,dEq$0,dEq$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dEq$2).$3d_$3d_,x$3,y$4))){return false;}return true;};};
+  H.B$LynRtTypes$$c$2f_$3d_$2 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fEqOrdering).$3d_$3d_,x$0,y$1))){return false;}return true;};
+  H.B$LynRtTypes$$c$2f_$3d_$3 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fEqUnit).$3d_$3d_,x$0,y$1))){return false;}return true;};
+  H.B$LynRtTypes$$c$2f_$3d_$4 = (dEq$0,dEq$1)=>{const dEq$2=H.t(()=>H.a2(H.B$$fEqTuple2,dEq$0,dEq$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dEq$2).$3d_$3d_,x$3,y$4))){return false;}return true;};};
+  H.B$LynRtTypes$$c$2f_$3d_$5 = (dEq$0,dEq$1,dEq$2)=>{const dEq$3=H.t(()=>H.a(H.B$$fEqTuple3,[dEq$0,dEq$1,dEq$2]));return (x$4,y$5)=>{if(H.e(H.a2(H.e(dEq$3).$3d_$3d_,x$4,y$5))){return false;}return true;};};
+  H.B$LynRtTypes$$c$2f_$3d_$6 = (dEq$0,dEq$1,dEq$2,dEq$3)=>{const dEq$4=H.t(()=>H.a(H.B$$fEqTuple4,[dEq$0,dEq$1,dEq$2,dEq$3]));return (x$5,y$6)=>{if(H.e(H.a2(H.e(dEq$4).$3d_$3d_,x$5,y$6))){return false;}return true;};};
+  H.B$LynRtTypes$$c$2f_$3d_$7 = (dEq$0,dEq$1,dEq$2,dEq$3,dEq$4)=>{const dEq$5=H.t(()=>H.a(H.B$$fEqTuple5,[dEq$0,dEq$1,dEq$2,dEq$3,dEq$4]));return (x$6,y$7)=>{if(H.e(H.a2(H.e(dEq$5).$3d_$3d_,x$6,y$7))){return false;}return true;};};
+  H.B$LynRtTypes$$c$2f_$3d_$8 = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.B$$fEqNonEmpty,dEq$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,x$2,y$3))){return false;}return true;};};
+  H.B$LynRtTypes$$c$3c_ = (dOrd$0,a$1,b$2)=>{const wild$3=H.e(a$1);if(wild$3.t===0){const wild$4=H.e(b$2);if(wild$4.t===0){return false;}return true;}const a1$5=wild$3.a[0];const wild$6=H.e(b$2);if(wild$6.t===1){const b1$7=wild$6.a[0];return H.a2(H.e(dOrd$0).$3c_,a1$5,b1$7);}return false;};
+  H.B$LynRtTypes$$c$3c_$ = (z$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}return H.c(1,[z$0]);};
+  H.B$LynRtTypes$$c$3c_$$1 = (z$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){const a1$3=wild$2.a[0];return H.c(0,[a1$3]);}return H.c(1,[z$0]);};
+  H.B$LynRtTypes$$c$3c_$$2 = (z$0,ds$1)=>{const wild$2=H.e(ds$1);const a1$3=wild$2.a[0];return H.c(0,[a1$3,z$0]);};
+  H.B$LynRtTypes$$c$3c_$$3 = (z$0,ds$1)=>{const wild$2=H.e(ds$1);const a2$4=wild$2.a[1];return H.c(0,[z$0,H.t(()=>H.a2(H.e(H.B$$fFunctorList).$3c_$,z$0,a2$4))]);};
+  H.B$LynRtTypes$$c$3c_$1 = (dOrd$0,dOrd$1,a$2,b$3)=>{const wild$4=H.e(a$2);if(wild$4.t===0){const a1$5=wild$4.a[0];const wild$6=H.e(b$3);if(wild$6.t===0){const b1$7=wild$6.a[0];return H.a2(H.e(dOrd$0).$3c_,a1$5,b1$7);}return true;}const a1$8=wild$4.a[0];const wild$9=H.e(b$3);if(wild$9.t===1){const b1$10=wild$9.a[0];return H.a2(H.e(dOrd$1).$3c_,a1$8,b1$10);}return false;};
+  H.B$LynRtTypes$$c$3c_$2 = (a$0,b$1)=>{const a$2=H.e(H.tag(H.e(a$0)));const b$3=H.e(H.tag(H.e(b$1)));return ((a$2<b$3?1:0)===1);};
+  H.B$LynRtTypes$$c$3c_$3 = (a$0,b$1)=>{const wild$2=H.e(a$0);const wild$3=H.e(b$1);return false;};
+  H.B$LynRtTypes$$c$3c_$3d_ = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdMaybe,dOrd$0));return (a$2,b$3)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$1).$3c_,b$3,a$2)));};
+  H.B$LynRtTypes$$c$3c_$3d_$1 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdEither,dOrd$0,dOrd$1));return (a$3,b$4)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$2).$3c_,b$4,a$3)));};
+  H.B$LynRtTypes$$c$3c_$3d_$2 = (a$0,b$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(H.B$$fOrdOrdering).$3c_,b$1,a$0)));
+  H.B$LynRtTypes$$c$3c_$3d_$3 = (a$0,b$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(H.B$$fOrdUnit).$3c_,b$1,a$0)));
+  H.B$LynRtTypes$$c$3c_$3d_$4 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdTuple2,dOrd$0,dOrd$1));return (a$3,b$4)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$2).$3c_,b$4,a$3)));};
+  H.B$LynRtTypes$$c$3c_$3d_$5 = (dOrd$0,dOrd$1,dOrd$2)=>{const dOrd$3=H.t(()=>H.a(H.B$$fOrdTuple3,[dOrd$0,dOrd$1,dOrd$2]));return (a$4,b$5)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$3).$3c_,b$5,a$4)));};
+  H.B$LynRtTypes$$c$3c_$3d_$6 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3)=>{const dOrd$4=H.t(()=>H.a(H.B$$fOrdTuple4,[dOrd$0,dOrd$1,dOrd$2,dOrd$3]));return (a$5,b$6)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$4).$3c_,b$6,a$5)));};
+  H.B$LynRtTypes$$c$3c_$3d_$7 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4)=>{const dOrd$5=H.t(()=>H.a(H.B$$fOrdTuple5,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4]));return (a$6,b$7)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$5).$3c_,b$7,a$6)));};
+  H.B$LynRtTypes$$c$3c_$3d_$8 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdNonEmpty,dOrd$0));return (a$2,b$3)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$1).$3c_,b$3,a$2)));};
+  H.B$LynRtTypes$$c$3c_$4 = (dOrd$0,dOrd$1,a$2,b$3)=>{const wild$4=H.e(a$2);const a1$5=wild$4.a[0];const a2$6=wild$4.a[1];const wild$7=H.e(b$3);const b1$8=wild$7.a[0];const b2$9=wild$7.a[1];const wild$10=H.e(H.a2(H.e(dOrd$0).compare,a1$5,b1$8));if(wild$10.t===0){return true;}if(wild$10.t===1){return H.a2(H.e(dOrd$1).$3c_,a2$6,b2$9);}return false;};
+  H.B$LynRtTypes$$c$3c_$5 = (dOrd$0,dOrd$1,dOrd$2,a$3,b$4)=>{const wild$5=H.e(a$3);const a1$6=wild$5.a[0];const a2$7=wild$5.a[1];const a3$8=wild$5.a[2];const wild$9=H.e(b$4);const b1$10=wild$9.a[0];const b2$11=wild$9.a[1];const b3$12=wild$9.a[2];const wild$13=H.e(H.a2(H.e(dOrd$0).compare,a1$6,b1$10));if(wild$13.t===0){return true;}if(wild$13.t===1){const wild$14=H.e(H.a2(H.e(dOrd$1).compare,a2$7,b2$11));if(wild$14.t===0){return true;}if(wild$14.t===1){return H.a2(H.e(dOrd$2).$3c_,a3$8,b3$12);}return false;}return false;};
+  H.B$LynRtTypes$$c$3c_$6 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,a$4,b$5)=>{const wild$6=H.e(a$4);const a1$7=wild$6.a[0];const a2$8=wild$6.a[1];const a3$9=wild$6.a[2];const a4$10=wild$6.a[3];const wild$11=H.e(b$5);const b1$12=wild$11.a[0];const b2$13=wild$11.a[1];const b3$14=wild$11.a[2];const b4$15=wild$11.a[3];const wild$16=H.e(H.a2(H.e(dOrd$0).compare,a1$7,b1$12));if(wild$16.t===0){return true;}if(wild$16.t===1){const wild$17=H.e(H.a2(H.e(dOrd$1).compare,a2$8,b2$13));if(wild$17.t===0){return true;}if(wild$17.t===1){const wild$18=H.e(H.a2(H.e(dOrd$2).compare,a3$9,b3$14));if(wild$18.t===0){return true;}if(wild$18.t===1){return H.a2(H.e(dOrd$3).$3c_,a4$10,b4$15);}return false;}return false;}return false;};
+  H.B$LynRtTypes$$c$3c_$7 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4,a$5,b$6)=>{const wild$7=H.e(a$5);const a1$8=wild$7.a[0];const a2$9=wild$7.a[1];const a3$10=wild$7.a[2];const a4$11=wild$7.a[3];const a5$12=wild$7.a[4];const wild$13=H.e(b$6);const b1$14=wild$13.a[0];const b2$15=wild$13.a[1];const b3$16=wild$13.a[2];const b4$17=wild$13.a[3];const b5$18=wild$13.a[4];const wild$19=H.e(H.a2(H.e(dOrd$0).compare,a1$8,b1$14));if(wild$19.t===0){return true;}if(wild$19.t===1){const wild$20=H.e(H.a2(H.e(dOrd$1).compare,a2$9,b2$15));if(wild$20.t===0){return true;}if(wild$20.t===1){const wild$21=H.e(H.a2(H.e(dOrd$2).compare,a3$10,b3$16));if(wild$21.t===0){return true;}if(wild$21.t===1){const wild$22=H.e(H.a2(H.e(dOrd$3).compare,a4$11,b4$17));if(wild$22.t===0){return true;}if(wild$22.t===1){return H.a2(H.e(dOrd$4).$3c_,a5$12,b5$18);}return false;}return false;}return false;}return false;};
+  H.B$LynRtTypes$$c$3c_$8 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (a$2,b$3)=>{const wild$4=H.e(a$2);const a1$5=wild$4.a[0];const a2$6=wild$4.a[1];const wild$7=H.e(b$3);const b1$8=wild$7.a[0];const b2$9=wild$7.a[1];const wild$10=H.e(H.a2(H.e(dOrd$0).compare,a1$5,b1$8));if(wild$10.t===0){return true;}if(wild$10.t===1){return H.a2(H.e(dOrd$1).$3c_,a2$6,b2$9);}return false;};};
+  H.B$LynRtTypes$$c$3d_$3d_ = (dEq$0,a$1,b$2)=>{const ds$5=H.e((()=>{const a$3=H.e(H.tag(H.e(a$1)));const b$4=H.e(H.tag(H.e(b$2)));return (a$3!==b$4?1:0);})());const ds$6=H.e(ds$5);if(ds$6===1){return false;}const wild$7=H.e(a$1);if(wild$7.t===1){const a1$8=wild$7.a[0];const wild$9=H.e(b$2);if(wild$9.t===1){const b1$10=wild$9.a[0];return H.a2(H.e(dEq$0).$3d_$3d_,a1$8,b1$10);}return H.e(H.a1(H.B$patError,"rt/LynRt/Types.hs:6:44-45|case"));}return true;};
+  H.B$LynRtTypes$$c$3d_$3d_$1 = (dEq$0,dEq$1,a$2,b$3)=>{const ds$6=H.e((()=>{const a$4=H.e(H.tag(H.e(a$2)));const b$5=H.e(H.tag(H.e(b$3)));return (a$4!==b$5?1:0);})());const ds$7=H.e(ds$6);if(ds$7===1){return false;}const wild$8=H.e(a$2);if(wild$8.t===0){const a1$9=wild$8.a[0];const wild$10=H.e(b$3);if(wild$10.t===0){const b1$11=wild$10.a[0];return H.a2(H.e(dEq$0).$3d_$3d_,a1$9,b1$11);}return H.e(H.a1(H.B$patError,"rt/LynRt/Types.hs:7:47-48|case"));}const a1$12=wild$8.a[0];const wild$13=H.e(b$3);if(wild$13.t===1){const b1$14=wild$13.a[0];return H.a2(H.e(dEq$1).$3d_$3d_,a1$12,b1$14);}return H.e(H.a1(H.B$patError,"rt/LynRt/Types.hs:7:47-48|case"));};
+  H.B$LynRtTypes$$c$3d_$3d_$2 = (a$0,b$1)=>{const a$2=H.e(H.tag(H.e(a$0)));const b$3=H.e(H.tag(H.e(b$1)));return ((a$2===b$3?1:0)===1);};
+  H.B$LynRtTypes$$c$3d_$3d_$3 = (ds$0,ds$1)=>{const wild$2=H.e(ds$0);const wild$3=H.e(ds$1);return true;};
+  H.B$LynRtTypes$$c$3d_$3d_$4 = (dEq$0,dEq$1,ds$2,ds$3)=>{const wild$4=H.e(ds$2);const a1$5=wild$4.a[0];const a2$6=wild$4.a[1];const wild$7=H.e(ds$3);const b1$8=wild$7.a[0];const b2$9=wild$7.a[1];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,a1$5,b1$8)),H.t(()=>H.a2(H.e(dEq$1).$3d_$3d_,a2$6,b2$9)));};
+  H.B$LynRtTypes$$c$3d_$3d_$5 = (dEq$0,dEq$1,dEq$2,ds$3,ds$4)=>{const wild$5=H.e(ds$3);const a1$6=wild$5.a[0];const a2$7=wild$5.a[1];const a3$8=wild$5.a[2];const wild$9=H.e(ds$4);const b1$10=wild$9.a[0];const b2$11=wild$9.a[1];const b3$12=wild$9.a[2];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,a1$6,b1$10)),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$1).$3d_$3d_,a2$7,b2$11)),H.t(()=>H.a2(H.e(dEq$2).$3d_$3d_,a3$8,b3$12)))));};
+  H.B$LynRtTypes$$c$3d_$3d_$6 = (dEq$0,dEq$1,dEq$2,dEq$3,ds$4,ds$5)=>{const wild$6=H.e(ds$4);const a1$7=wild$6.a[0];const a2$8=wild$6.a[1];const a3$9=wild$6.a[2];const a4$10=wild$6.a[3];const wild$11=H.e(ds$5);const b1$12=wild$11.a[0];const b2$13=wild$11.a[1];const b3$14=wild$11.a[2];const b4$15=wild$11.a[3];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,a1$7,b1$12)),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$1).$3d_$3d_,a2$8,b2$13)),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$2).$3d_$3d_,a3$9,b3$14)),H.t(()=>H.a2(H.e(dEq$3).$3d_$3d_,a4$10,b4$15)))))));};
+  H.B$LynRtTypes$$c$3d_$3d_$7 = (dEq$0,dEq$1,dEq$2,dEq$3,dEq$4,ds$5,ds$6)=>{const wild$7=H.e(ds$5);const a1$8=wild$7.a[0];const a2$9=wild$7.a[1];const a3$10=wild$7.a[2];const a4$11=wild$7.a[3];const a5$12=wild$7.a[4];const wild$13=H.e(ds$6);const b1$14=wild$13.a[0];const b2$15=wild$13.a[1];const b3$16=wild$13.a[2];const b4$17=wild$13.a[3];const b5$18=wild$13.a[4];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,a1$8,b1$14)),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$1).$3d_$3d_,a2$9,b2$15)),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$2).$3d_$3d_,a3$10,b3$16)),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$3).$3d_$3d_,a4$11,b4$17)),H.t(()=>H.a2(H.e(dEq$4).$3d_$3d_,a5$12,b5$18)))))))));};
+  H.B$LynRtTypes$$c$3d_$3d_$8 = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.B$$fEqList,dEq$0));return (ds$2,ds$3)=>{const wild$4=H.e(ds$2);const a1$5=wild$4.a[0];const a2$6=wild$4.a[1];const wild$7=H.e(ds$3);const b1$8=wild$7.a[0];const b2$9=wild$7.a[1];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,a1$5,b1$8)),H.t(()=>H.a2(H.e(dEq$1).$3d_$3d_,a2$6,b2$9)));};};
+  H.B$LynRtTypes$$c$3e_ = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdMaybe,dOrd$0));return (a$2,b$3)=>H.a2(H.e(dOrd$1).$3c_,b$3,a$2);};
+  H.B$LynRtTypes$$c$3e_$1 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdEither,dOrd$0,dOrd$1));return (a$3,b$4)=>H.a2(H.e(dOrd$2).$3c_,b$4,a$3);};
+  H.B$LynRtTypes$$c$3e_$2 = (a$0,b$1)=>H.a2(H.e(H.B$$fOrdOrdering).$3c_,b$1,a$0);
+  H.B$LynRtTypes$$c$3e_$3 = (a$0,b$1)=>H.a2(H.e(H.B$$fOrdUnit).$3c_,b$1,a$0);
+  H.B$LynRtTypes$$c$3e_$3d_ = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdMaybe,dOrd$0));return (a$2,b$3)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$1).$3c_,a$2,b$3)));};
+  H.B$LynRtTypes$$c$3e_$3d_$1 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdEither,dOrd$0,dOrd$1));return (a$3,b$4)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$2).$3c_,a$3,b$4)));};
+  H.B$LynRtTypes$$c$3e_$3d_$2 = (a$0,b$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(H.B$$fOrdOrdering).$3c_,a$0,b$1)));
+  H.B$LynRtTypes$$c$3e_$3d_$3 = (a$0,b$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(H.B$$fOrdUnit).$3c_,a$0,b$1)));
+  H.B$LynRtTypes$$c$3e_$3d_$4 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdTuple2,dOrd$0,dOrd$1));return (a$3,b$4)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$2).$3c_,a$3,b$4)));};
+  H.B$LynRtTypes$$c$3e_$3d_$5 = (dOrd$0,dOrd$1,dOrd$2)=>{const dOrd$3=H.t(()=>H.a(H.B$$fOrdTuple3,[dOrd$0,dOrd$1,dOrd$2]));return (a$4,b$5)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$3).$3c_,a$4,b$5)));};
+  H.B$LynRtTypes$$c$3e_$3d_$6 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3)=>{const dOrd$4=H.t(()=>H.a(H.B$$fOrdTuple4,[dOrd$0,dOrd$1,dOrd$2,dOrd$3]));return (a$5,b$6)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$4).$3c_,a$5,b$6)));};
+  H.B$LynRtTypes$$c$3e_$3d_$7 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4)=>{const dOrd$5=H.t(()=>H.a(H.B$$fOrdTuple5,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4]));return (a$6,b$7)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$5).$3c_,a$6,b$7)));};
+  H.B$LynRtTypes$$c$3e_$3d_$8 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdNonEmpty,dOrd$0));return (a$2,b$3)=>H.a1(H.B$not,H.t(()=>H.a2(H.e(dOrd$1).$3c_,a$2,b$3)));};
+  H.B$LynRtTypes$$c$3e_$4 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdTuple2,dOrd$0,dOrd$1));return (a$3,b$4)=>H.a2(H.e(dOrd$2).$3c_,b$4,a$3);};
+  H.B$LynRtTypes$$c$3e_$5 = (dOrd$0,dOrd$1,dOrd$2)=>{const dOrd$3=H.t(()=>H.a(H.B$$fOrdTuple3,[dOrd$0,dOrd$1,dOrd$2]));return (a$4,b$5)=>H.a2(H.e(dOrd$3).$3c_,b$5,a$4);};
+  H.B$LynRtTypes$$c$3e_$6 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3)=>{const dOrd$4=H.t(()=>H.a(H.B$$fOrdTuple4,[dOrd$0,dOrd$1,dOrd$2,dOrd$3]));return (a$5,b$6)=>H.a2(H.e(dOrd$4).$3c_,b$6,a$5);};
+  H.B$LynRtTypes$$c$3e_$7 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4)=>{const dOrd$5=H.t(()=>H.a(H.B$$fOrdTuple5,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4]));return (a$6,b$7)=>H.a2(H.e(dOrd$5).$3c_,b$7,a$6);};
+  H.B$LynRtTypes$$c$3e_$8 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdNonEmpty,dOrd$0));return (a$2,b$3)=>H.a2(H.e(dOrd$1).$3c_,b$3,a$2);};
+  H.B$LynRtTypes$$ccompare = (dOrd$0,a$1,b$2)=>{const wild$3=H.e(a$1);if(wild$3.t===0){const wild$4=H.e(b$2);if(wild$4.t===0){return H.n(1);}return H.n(0);}const a1$5=wild$3.a[0];const wild$6=H.e(b$2);if(wild$6.t===1){const b1$7=wild$6.a[0];return H.a2(H.e(dOrd$0).compare,a1$5,b1$7);}return H.n(2);};
+  H.B$LynRtTypes$$ccompare$1 = (dOrd$0,dOrd$1,a$2,b$3)=>{const wild$4=H.e(a$2);if(wild$4.t===0){const a1$5=wild$4.a[0];const wild$6=H.e(b$3);if(wild$6.t===0){const b1$7=wild$6.a[0];return H.a2(H.e(dOrd$0).compare,a1$5,b1$7);}return H.n(0);}const a1$8=wild$4.a[0];const wild$9=H.e(b$3);if(wild$9.t===1){const b1$10=wild$9.a[0];return H.a2(H.e(dOrd$1).compare,a1$8,b1$10);}return H.n(2);};
+  H.B$LynRtTypes$$ccompare$2 = (a$0,b$1)=>{const a$2=H.e(H.tag(H.e(a$0)));const b$3=H.e(H.tag(H.e(b$1)));if(H.e(((a$2<b$3?1:0)===1))){return H.n(0);}if(H.e(((a$2===b$3?1:0)===1))){return H.n(1);}return H.n(2);};
+  H.B$LynRtTypes$$ccompare$3 = (a$0,b$1)=>{const wild$2=H.e(a$0);const wild$3=H.e(b$1);return H.n(1);};
+  H.B$LynRtTypes$$ccompare$4 = (dOrd$0,dOrd$1,a$2,b$3)=>{const wild$4=H.e(a$2);const a1$5=wild$4.a[0];const a2$6=wild$4.a[1];const wild$7=H.e(b$3);const b1$8=wild$7.a[0];const b2$9=wild$7.a[1];const wild$10=H.e(H.a2(H.e(dOrd$0).compare,a1$5,b1$8));if(wild$10.t===0){return H.n(0);}if(wild$10.t===1){return H.a2(H.e(dOrd$1).compare,a2$6,b2$9);}return H.n(2);};
+  H.B$LynRtTypes$$ccompare$5 = (dOrd$0,dOrd$1,dOrd$2,a$3,b$4)=>{const wild$5=H.e(a$3);const a1$6=wild$5.a[0];const a2$7=wild$5.a[1];const a3$8=wild$5.a[2];const wild$9=H.e(b$4);const b1$10=wild$9.a[0];const b2$11=wild$9.a[1];const b3$12=wild$9.a[2];const wild$13=H.e(H.a2(H.e(dOrd$0).compare,a1$6,b1$10));if(wild$13.t===0){return H.n(0);}if(wild$13.t===1){const wild$14=H.e(H.a2(H.e(dOrd$1).compare,a2$7,b2$11));if(wild$14.t===0){return H.n(0);}if(wild$14.t===1){return H.a2(H.e(dOrd$2).compare,a3$8,b3$12);}return H.n(2);}return H.n(2);};
+  H.B$LynRtTypes$$ccompare$6 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,a$4,b$5)=>{const wild$6=H.e(a$4);const a1$7=wild$6.a[0];const a2$8=wild$6.a[1];const a3$9=wild$6.a[2];const a4$10=wild$6.a[3];const wild$11=H.e(b$5);const b1$12=wild$11.a[0];const b2$13=wild$11.a[1];const b3$14=wild$11.a[2];const b4$15=wild$11.a[3];const wild$16=H.e(H.a2(H.e(dOrd$0).compare,a1$7,b1$12));if(wild$16.t===0){return H.n(0);}if(wild$16.t===1){const wild$17=H.e(H.a2(H.e(dOrd$1).compare,a2$8,b2$13));if(wild$17.t===0){return H.n(0);}if(wild$17.t===1){const wild$18=H.e(H.a2(H.e(dOrd$2).compare,a3$9,b3$14));if(wild$18.t===0){return H.n(0);}if(wild$18.t===1){return H.a2(H.e(dOrd$3).compare,a4$10,b4$15);}return H.n(2);}return H.n(2);}return H.n(2);};
+  H.B$LynRtTypes$$ccompare$7 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4,a$5,b$6)=>{const wild$7=H.e(a$5);const a1$8=wild$7.a[0];const a2$9=wild$7.a[1];const a3$10=wild$7.a[2];const a4$11=wild$7.a[3];const a5$12=wild$7.a[4];const wild$13=H.e(b$6);const b1$14=wild$13.a[0];const b2$15=wild$13.a[1];const b3$16=wild$13.a[2];const b4$17=wild$13.a[3];const b5$18=wild$13.a[4];const wild$19=H.e(H.a2(H.e(dOrd$0).compare,a1$8,b1$14));if(wild$19.t===0){return H.n(0);}if(wild$19.t===1){const wild$20=H.e(H.a2(H.e(dOrd$1).compare,a2$9,b2$15));if(wild$20.t===0){return H.n(0);}if(wild$20.t===1){const wild$21=H.e(H.a2(H.e(dOrd$2).compare,a3$10,b3$16));if(wild$21.t===0){return H.n(0);}if(wild$21.t===1){const wild$22=H.e(H.a2(H.e(dOrd$3).compare,a4$11,b4$17));if(wild$22.t===0){return H.n(0);}if(wild$22.t===1){return H.a2(H.e(dOrd$4).compare,a5$12,b5$18);}return H.n(2);}return H.n(2);}return H.n(2);}return H.n(2);};
+  H.B$LynRtTypes$$ccompare$8 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (a$2,b$3)=>{const wild$4=H.e(a$2);const a1$5=wild$4.a[0];const a2$6=wild$4.a[1];const wild$7=H.e(b$3);const b1$8=wild$7.a[0];const b2$9=wild$7.a[1];const wild$10=H.e(H.a2(H.e(dOrd$0).compare,a1$5,b1$8));if(wild$10.t===0){return H.n(0);}if(wild$10.t===1){return H.a2(H.e(dOrd$1).compare,a2$6,b2$9);}return H.n(2);};};
+  H.B$LynRtTypes$$celem = (dEq$0)=>H.a2((dFoldable$1,dEq$2,eta$3)=>H.a2(H.e(dFoldable$1).foldMap,H.B$$fMonoidAny,H.t(()=>H.a1(H.e(dEq$2).$3d_$3d_,eta$3))),H.B$$fFoldableMaybe,dEq$0);
+  H.B$LynRtTypes$$celem$1 = (dEq$0)=>H.a2((dFoldable$1,dEq$2,eta$3)=>H.a2(H.e(dFoldable$1).foldMap,H.B$$fMonoidAny,H.t(()=>H.a1(H.e(dEq$2).$3d_$3d_,eta$3))),H.B$$fFoldableEither,dEq$0);
+  H.B$LynRtTypes$$celem$2 = (dEq$0)=>H.a2((dFoldable$1,dEq$2,eta$3)=>H.a2(H.e(dFoldable$1).foldMap,H.B$$fMonoidAny,H.t(()=>H.a1(H.e(dEq$2).$3d_$3d_,eta$3))),H.B$$fFoldableTuple2,dEq$0);
+  H.B$LynRtTypes$$celem$3 = (dEq$0)=>H.a2((dFoldable$1,dEq$2,eta$3)=>H.a2(H.e(dFoldable$1).foldMap,H.B$$fMonoidAny,H.t(()=>H.a1(H.e(dEq$2).$3d_$3d_,eta$3))),H.B$$fFoldableNonEmpty,dEq$0);
+  H.B$LynRtTypes$$cenumFrom = (a$0)=>{const a$1=H.e(H.tag(H.e(a$0)));return H.a2(H.B$map,H.B$$tag2con_Ordering,H.t(()=>H.a2(H.e(H.B$$fEnumInt).enumFromTo,H.t(()=>a$1),H.B$$maxtag_Ordering)));};
+  H.B$LynRtTypes$$cenumFromThen = (a$0,b$1)=>{const a$2=H.e(H.tag(H.e(a$0)));const b$3=H.e(H.tag(H.e(b$1)));return H.a2(H.B$map,H.B$$tag2con_Ordering,H.t(()=>H.a(H.e(H.B$$fEnumInt).enumFromThenTo,[H.t(()=>a$2),H.t(()=>b$3),H.t(()=>(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_,H.t(()=>a$2),H.t(()=>b$3)))?0:H.B$$maxtag_Ordering))])));};
+  H.B$LynRtTypes$$cenumFromThenTo = (x1$0,x2$1,y$2)=>{return H.a1(H.B$build,(c$3,n$4)=>{const wild$5=H.e(H.a1(H.e(H.B$$fEnumOrdering).fromEnum,x1$0));const x4$6=wild$5;const wild1$7=H.e(H.a1(H.e(H.B$$fEnumOrdering).fromEnum,x2$1));const x5$8=wild1$7;const wild2$9=H.e(H.a1(H.e(H.B$$fEnumOrdering).fromEnum,y$2));const y1$10=wild2$9;return H.a(H.B$efdtIntFB,[H.t(()=>H.a2(H.B$mapFB,c$3,H.t(()=>H.e(H.B$$fEnumOrdering).toEnum))),n$4,x4$6,x5$8,y1$10]);});};
+  H.B$LynRtTypes$$cenumFromTo = (x$0,y$1)=>{return H.a1(H.B$build,(c$2,n$3)=>{const wild$4=H.e(H.a1(H.e(H.B$$fEnumOrdering).fromEnum,x$0));const x1$5=wild$4;const wild1$6=H.e(H.a1(H.e(H.B$$fEnumOrdering).fromEnum,y$1));const y1$7=wild1$6;return H.a(H.B$eftIntFB,[H.t(()=>H.a2(H.B$mapFB,c$2,H.t(()=>H.e(H.B$$fEnumOrdering).toEnum))),n$3,x1$5,y1$7]);});};
+  H.B$LynRtTypes$$cfmap = (f$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const a1$3=wild$2.a[0];return H.c(1,[H.t(()=>H.a1(f$0,a1$3))]);};
+  H.B$LynRtTypes$$cfmap$1 = (f$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){const a1$3=wild$2.a[0];return H.c(0,[a1$3]);}const a1$4=wild$2.a[0];return H.c(1,[H.t(()=>H.a1(f$0,a1$4))]);};
+  H.B$LynRtTypes$$cfmap$2 = (f$0,ds$1)=>{const wild$2=H.e(ds$1);const a1$3=wild$2.a[0];const a2$4=wild$2.a[1];return H.c(0,[a1$3,H.t(()=>H.a1(f$0,a2$4))]);};
+  H.B$LynRtTypes$$cfmap$3 = (f$0,ds$1)=>{const wild$2=H.e(ds$1);const a1$3=wild$2.a[0];const a2$4=wild$2.a[1];return H.c(0,[H.t(()=>H.a1(f$0,a1$3)),H.t(()=>H.a2(H.e(H.B$$fFunctorList).fmap,f$0,a2$4))]);};
+  H.B$LynRtTypes$$cfold = (dMonoid$0)=>H.a2(H.e(H.B$$fFoldableMaybe).foldMap,dMonoid$0,H.B$id);
+  H.B$LynRtTypes$$cfold$1 = (dMonoid$0)=>H.a2(H.e(H.B$$fFoldableEither).foldMap,dMonoid$0,H.B$id);
+  H.B$LynRtTypes$$cfold$2 = (dMonoid$0)=>H.a2(H.e(H.B$$fFoldableTuple2).foldMap,dMonoid$0,H.B$id);
+  H.B$LynRtTypes$$cfold$3 = (dMonoid$0)=>H.a2(H.e(H.B$$fFoldableNonEmpty).foldMap,dMonoid$0,H.B$id);
+  H.B$LynRtTypes$$cfoldMap = (dMonoid$0,f$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.e(dMonoid$0).mempty;}const a1$4=wild$3.a[0];return H.a1(f$1,a1$4);};
+  H.B$LynRtTypes$$cfoldMap$1 = (dMonoid$0,eta$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$0).$p1Monoid);return H.a2(H.e(H.B$$fFoldableMaybe).foldl$q,(acc$3,a1$4)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,acc$3,H.t(()=>H.a1(eta$1,a1$4))),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.B$LynRtTypes$$cfoldMap$2 = (dMonoid$0,f$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.e(dMonoid$0).mempty;}const a1$5=wild$3.a[0];return H.a1(f$1,a1$5);};
+  H.B$LynRtTypes$$cfoldMap$3 = (dMonoid$0,eta$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$0).$p1Monoid);return H.a2(H.e(H.B$$fFoldableEither).foldl$q,(acc$3,a1$4)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,acc$3,H.t(()=>H.a1(eta$1,a1$4))),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.B$LynRtTypes$$cfoldMap$4 = (dMonoid$0,f$1,ds$2)=>{const wild$3=H.e(ds$2);const a2$5=wild$3.a[1];return H.a1(f$1,a2$5);};
+  H.B$LynRtTypes$$cfoldMap$5 = (dMonoid$0,eta$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$0).$p1Monoid);return H.a2(H.e(H.B$$fFoldableTuple2).foldl$q,(acc$3,a1$4)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,acc$3,H.t(()=>H.a1(eta$1,a1$4))),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.B$LynRtTypes$$cfoldMap$6 = (dMonoid$0,f$1,ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const a2$5=wild$3.a[1];return H.a2(H.e(dMonoid$0).mappend,H.t(()=>H.a1(f$1,a1$4)),H.t(()=>H.a(H.e(H.B$$fFoldableList).foldMap,[dMonoid$0,f$1,a2$5])));};
+  H.B$LynRtTypes$$cfoldMap$7 = (dMonoid$0,eta$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$0).$p1Monoid);return H.a2(H.e(H.B$$fFoldableNonEmpty).foldl$q,(acc$3,a1$4)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,acc$3,H.t(()=>H.a1(eta$1,a1$4))),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.B$LynRtTypes$$cfoldl = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableMaybe).foldr,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds1$4,H.t(()=>H.a2(f$0,z$6,ds$3)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldl$1 = (eta$0,eta1$1,eta2$2)=>H.a(H.e(H.B$$fFoldableMaybe).foldMap,[H.t(()=>H.a1(H.B$$fMonoidDual,H.B$$fMonoidEndo)),(x$3,y$4)=>H.a2(eta$0,y$4,x$3),eta2$2,eta1$1]);
+  H.B$LynRtTypes$$cfoldl$2 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableEither).foldr,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds1$4,H.t(()=>H.a2(f$0,z$6,ds$3)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldl$3 = (eta$0,eta1$1,eta2$2)=>H.a(H.e(H.B$$fFoldableEither).foldMap,[H.t(()=>H.a1(H.B$$fMonoidDual,H.B$$fMonoidEndo)),(x$3,y$4)=>H.a2(eta$0,y$4,x$3),eta2$2,eta1$1]);
+  H.B$LynRtTypes$$cfoldl$4 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableTuple2).foldr,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds1$4,H.t(()=>H.a2(f$0,z$6,ds$3)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldl$5 = (eta$0,eta1$1,eta2$2)=>H.a(H.e(H.B$$fFoldableTuple2).foldMap,[H.t(()=>H.a1(H.B$$fMonoidDual,H.B$$fMonoidEndo)),(x$3,y$4)=>H.a2(eta$0,y$4,x$3),eta2$2,eta1$1]);
+  H.B$LynRtTypes$$cfoldl$6 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableNonEmpty).foldr,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds1$4,H.t(()=>H.a2(f$0,z$6,ds$3)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldl$7 = (eta$0,eta1$1,eta2$2)=>H.a(H.e(H.B$$fFoldableNonEmpty).foldMap,[H.t(()=>H.a1(H.B$$fMonoidDual,H.B$$fMonoidEndo)),(x$3,y$4)=>H.a2(eta$0,y$4,x$3),eta2$2,eta1$1]);
+  H.B$LynRtTypes$$cfoldl1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableMaybe).foldl,[(m$2,y$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$2);if(wild$4.t===0){return y$3;}const x$5=wild$4.a[0];return H.a2(f$0,x$5,y$3);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldl1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfoldl1$1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableEither).foldl,[(m$2,y$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$2);if(wild$4.t===0){return y$3;}const x$5=wild$4.a[0];return H.a2(f$0,x$5,y$3);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldl1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfoldl1$2 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableTuple2).foldl,[(m$2,y$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$2);if(wild$4.t===0){return y$3;}const x$5=wild$4.a[0];return H.a2(f$0,x$5,y$3);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldl1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfoldl1$3 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableNonEmpty).foldl,[(m$2,y$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$2);if(wild$4.t===0){return y$3;}const x$5=wild$4.a[0];return H.a2(f$0,x$5,y$3);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldl1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfoldr = (f$0,z$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return z$1;}const a1$4=wild$3.a[0];return H.a2(f$0,a1$4,z$1);};
+  H.B$LynRtTypes$$cfoldr$1 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableMaybe).foldl,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds$3,H.t(()=>H.a2(f$0,ds1$4,z$6)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldr$2 = (f$0,z$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return z$1;}const a1$5=wild$3.a[0];return H.a2(f$0,a1$5,z$1);};
+  H.B$LynRtTypes$$cfoldr$3 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableEither).foldl,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds$3,H.t(()=>H.a2(f$0,ds1$4,z$6)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldr$4 = (f$0,z$1,ds$2)=>{const wild$3=H.e(ds$2);const a2$5=wild$3.a[1];return H.a2(f$0,a2$5,z$1);};
+  H.B$LynRtTypes$$cfoldr$5 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableTuple2).foldl,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds$3,H.t(()=>H.a2(f$0,ds1$4,z$6)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldr$6 = (f$0,z$1,ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const a2$5=wild$3.a[1];return H.a2(f$0,a1$4,H.t(()=>H.a(H.e(H.B$$fFoldableList).foldr,[f$0,z$1,a2$5])));};
+  H.B$LynRtTypes$$cfoldr$7 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.B$$fFoldableNonEmpty).foldl,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds$3,H.t(()=>H.a2(f$0,ds1$4,z$6)));},H.B$id,xs$2,z0$1]);};
+  H.B$LynRtTypes$$cfoldr1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableMaybe).foldr,[(x$2,m$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$3);if(wild$4.t===0){return x$2;}const y$5=wild$4.a[0];return H.a2(f$0,x$2,y$5);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldr1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfoldr1$1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableEither).foldr,[(x$2,m$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$3);if(wild$4.t===0){return x$2;}const y$5=wild$4.a[0];return H.a2(f$0,x$2,y$5);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldr1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfoldr1$2 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableTuple2).foldr,[(x$2,m$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$3);if(wild$4.t===0){return x$2;}const y$5=wild$4.a[0];return H.a2(f$0,x$2,y$5);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldr1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfoldr1$3 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.B$$fFoldableNonEmpty).foldr,[(x$2,m$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$3);if(wild$4.t===0){return x$2;}const y$5=wild$4.a[0];return H.a2(f$0,x$2,y$5);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldr1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.B$LynRtTypes$$cfromEnum = (a$0)=>{const a$1=H.e(H.tag(H.e(a$0)));return a$1;};
+  H.B$LynRtTypes$$clength = H.t(()=>H.a2(H.e(H.B$$fFoldableMaybe).foldl$q,(c$0,ds$1)=>{const wild$2=H.e(c$0);const x$3=wild$2;return H.J$addInt(x$3,1);},0));
+  H.B$LynRtTypes$$clength$1 = H.t(()=>H.a2(H.e(H.B$$fFoldableEither).foldl$q,(c$0,ds$1)=>{const wild$2=H.e(c$0);const x$3=wild$2;return H.J$addInt(x$3,1);},0));
+  H.B$LynRtTypes$$clength$2 = H.t(()=>H.a2(H.e(H.B$$fFoldableTuple2).foldl$q,(c$0,ds$1)=>{const wild$2=H.e(c$0);const x$3=wild$2;return H.J$addInt(x$3,1);},0));
+  H.B$LynRtTypes$$clength$3 = H.t(()=>H.a2(H.e(H.B$$fFoldableNonEmpty).foldl$q,(c$0,ds$1)=>{const wild$2=H.e(c$0);const x$3=wild$2;return H.J$addInt(x$3,1);},0));
+  H.B$LynRtTypes$$cmapM = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableMaybe).traverse,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtTypes$$cmapM$1 = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableEither).traverse,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtTypes$$cmapM$2 = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableTuple2).traverse,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtTypes$$cmax = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdMaybe,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return y$3;}return x$2;};};
+  H.B$LynRtTypes$$cmax$1 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdEither,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,x$3,y$4))){return y$4;}return x$3;};};
+  H.B$LynRtTypes$$cmax$2 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdOrdering).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtTypes$$cmax$3 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdUnit).$3c_$3d_,x$0,y$1))){return y$1;}return x$0;};
+  H.B$LynRtTypes$$cmax$4 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdTuple2,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,x$3,y$4))){return y$4;}return x$3;};};
+  H.B$LynRtTypes$$cmax$5 = (dOrd$0,dOrd$1,dOrd$2)=>{const dOrd$3=H.t(()=>H.a(H.B$$fOrdTuple3,[dOrd$0,dOrd$1,dOrd$2]));return (x$4,y$5)=>{if(H.e(H.a2(H.e(dOrd$3).$3c_$3d_,x$4,y$5))){return y$5;}return x$4;};};
+  H.B$LynRtTypes$$cmax$6 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3)=>{const dOrd$4=H.t(()=>H.a(H.B$$fOrdTuple4,[dOrd$0,dOrd$1,dOrd$2,dOrd$3]));return (x$5,y$6)=>{if(H.e(H.a2(H.e(dOrd$4).$3c_$3d_,x$5,y$6))){return y$6;}return x$5;};};
+  H.B$LynRtTypes$$cmax$7 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4)=>{const dOrd$5=H.t(()=>H.a(H.B$$fOrdTuple5,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4]));return (x$6,y$7)=>{if(H.e(H.a2(H.e(dOrd$5).$3c_$3d_,x$6,y$7))){return y$7;}return x$6;};};
+  H.B$LynRtTypes$$cmax$8 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdNonEmpty,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return y$3;}return x$2;};};
+  H.B$LynRtTypes$$cmaxBound = (dBounded$0,dBounded$1)=>H.c(0,[H.t(()=>H.e(dBounded$0).maxBound),H.t(()=>H.e(dBounded$1).maxBound)]);
+  H.B$LynRtTypes$$cmaxBound$1 = (dBounded$0,dBounded$1,dBounded$2)=>H.c(0,[H.t(()=>H.e(dBounded$0).maxBound),H.t(()=>H.e(dBounded$1).maxBound),H.t(()=>H.e(dBounded$2).maxBound)]);
+  H.B$LynRtTypes$$cmaximum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("maximum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableMaybe).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cmaximum$1 = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("maximum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableEither).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cmaximum$2 = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("maximum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableTuple2).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cmaximum$3 = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("maximum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableNonEmpty).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cmin = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdMaybe,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return x$2;}return y$3;};};
+  H.B$LynRtTypes$$cmin$1 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdEither,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,x$3,y$4))){return x$3;}return y$4;};};
+  H.B$LynRtTypes$$cmin$2 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdOrdering).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtTypes$$cmin$3 = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdUnit).$3c_$3d_,x$0,y$1))){return x$0;}return y$1;};
+  H.B$LynRtTypes$$cmin$4 = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdTuple2,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,x$3,y$4))){return x$3;}return y$4;};};
+  H.B$LynRtTypes$$cmin$5 = (dOrd$0,dOrd$1,dOrd$2)=>{const dOrd$3=H.t(()=>H.a(H.B$$fOrdTuple3,[dOrd$0,dOrd$1,dOrd$2]));return (x$4,y$5)=>{if(H.e(H.a2(H.e(dOrd$3).$3c_$3d_,x$4,y$5))){return x$4;}return y$5;};};
+  H.B$LynRtTypes$$cmin$6 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3)=>{const dOrd$4=H.t(()=>H.a(H.B$$fOrdTuple4,[dOrd$0,dOrd$1,dOrd$2,dOrd$3]));return (x$5,y$6)=>{if(H.e(H.a2(H.e(dOrd$4).$3c_$3d_,x$5,y$6))){return x$5;}return y$6;};};
+  H.B$LynRtTypes$$cmin$7 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4)=>{const dOrd$5=H.t(()=>H.a(H.B$$fOrdTuple5,[dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4]));return (x$6,y$7)=>{if(H.e(H.a2(H.e(dOrd$5).$3c_$3d_,x$6,y$7))){return x$6;}return y$7;};};
+  H.B$LynRtTypes$$cmin$8 = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdNonEmpty,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return x$2;}return y$3;};};
+  H.B$LynRtTypes$$cminBound = (dBounded$0,dBounded$1)=>H.c(0,[H.t(()=>H.e(dBounded$0).minBound),H.t(()=>H.e(dBounded$1).minBound)]);
+  H.B$LynRtTypes$$cminBound$1 = (dBounded$0,dBounded$1,dBounded$2)=>H.c(0,[H.t(()=>H.e(dBounded$0).minBound),H.t(()=>H.e(dBounded$1).minBound),H.t(()=>H.e(dBounded$2).minBound)]);
+  H.B$LynRtTypes$$cminimum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("minimum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableMaybe).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cminimum$1 = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("minimum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableEither).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cminimum$2 = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("minimum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableTuple2).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cminimum$3 = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("minimum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.B$$fFoldableNonEmpty).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.B$LynRtTypes$$cnull = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return true;}return false;};
+  H.B$LynRtTypes$$cnull$1 = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return true;}return false;};
+  H.B$LynRtTypes$$cnull$2 = (ds$0)=>{const wild$1=H.e(ds$0);return false;};
+  H.B$LynRtTypes$$cnull$3 = (ds$0)=>{const wild$1=H.e(ds$0);return false;};
+  H.B$LynRtTypes$$cp1Ord = (dOrd$0)=>H.a1(H.B$$fEqMaybe,H.t(()=>H.e(dOrd$0).$p1Ord));
+  H.B$LynRtTypes$$cp1Ord$1 = (dOrd$0,dOrd$1)=>H.a2(H.B$$fEqEither,H.t(()=>H.e(dOrd$0).$p1Ord),H.t(()=>H.e(dOrd$1).$p1Ord));
+  H.B$LynRtTypes$$cp1Ord$2 = (dOrd$0,dOrd$1)=>H.a2(H.B$$fEqTuple2,H.t(()=>H.e(dOrd$0).$p1Ord),H.t(()=>H.e(dOrd$1).$p1Ord));
+  H.B$LynRtTypes$$cp1Ord$3 = (dOrd$0,dOrd$1,dOrd$2)=>H.a(H.B$$fEqTuple3,[H.t(()=>H.e(dOrd$0).$p1Ord),H.t(()=>H.e(dOrd$1).$p1Ord),H.t(()=>H.e(dOrd$2).$p1Ord)]);
+  H.B$LynRtTypes$$cp1Ord$4 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3)=>H.a(H.B$$fEqTuple4,[H.t(()=>H.e(dOrd$0).$p1Ord),H.t(()=>H.e(dOrd$1).$p1Ord),H.t(()=>H.e(dOrd$2).$p1Ord),H.t(()=>H.e(dOrd$3).$p1Ord)]);
+  H.B$LynRtTypes$$cp1Ord$5 = (dOrd$0,dOrd$1,dOrd$2,dOrd$3,dOrd$4)=>H.a(H.B$$fEqTuple5,[H.t(()=>H.e(dOrd$0).$p1Ord),H.t(()=>H.e(dOrd$1).$p1Ord),H.t(()=>H.e(dOrd$2).$p1Ord),H.t(()=>H.e(dOrd$3).$p1Ord),H.t(()=>H.e(dOrd$4).$p1Ord)]);
+  H.B$LynRtTypes$$cp1Ord$6 = (dOrd$0)=>H.a1(H.B$$fEqNonEmpty,H.t(()=>H.e(dOrd$0).$p1Ord));
+  H.B$LynRtTypes$$cpred = H.t(()=>(()=>{const dIP$0=null;return (a$1)=>{const a$2=H.e(H.tag(H.e(a$1)));if(H.e(H.a2(H.e(H.B$$fEqInt).$3d_$3d_,0,H.t(()=>a$2)))){return H.a2(H.B$error,null,H.s("pred{Ordering'}: tried to take `pred' of first tag in enumeration"));}return H.a1(H.B$$tag2con_Ordering,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2b_,H.t(()=>a$2),(-1))));};})());
+  H.B$LynRtTypes$$cproduct = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidProduct,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableMaybe,dNum$0);
+  H.B$LynRtTypes$$cproduct$1 = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidProduct,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableEither,dNum$0);
+  H.B$LynRtTypes$$cproduct$2 = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidProduct,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableTuple2,dNum$0);
+  H.B$LynRtTypes$$cproduct$3 = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidProduct,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableNonEmpty,dNum$0);
+  H.B$LynRtTypes$$csequence = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableMaybe).sequenceA,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtTypes$$csequence$1 = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableEither).sequenceA,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtTypes$$csequence$2 = (dMonad$0)=>H.a1(H.e(H.B$$fTraversableTuple2).sequenceA,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.B$LynRtTypes$$csequenceA = (dApplicative$0)=>H.a2(H.e(H.B$$fTraversableMaybe).traverse,dApplicative$0,H.B$id);
+  H.B$LynRtTypes$$csequenceA$1 = (dApplicative$0)=>H.a2(H.e(H.B$$fTraversableEither).traverse,dApplicative$0,H.B$id);
+  H.B$LynRtTypes$$csequenceA$2 = (dApplicative$0)=>H.a2(H.e(H.B$$fTraversableTuple2).traverse,dApplicative$0,H.B$id);
+  H.B$LynRtTypes$$cshow = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowMaybe,dShow$0));return (x$2)=>H.a(H.e(dShow$1).showsPrec,[0,x$2,H.n(0)]);};
+  H.B$LynRtTypes$$cshow$1 = (dShow$0,dShow$1)=>{const dShow$2=H.t(()=>H.a2(H.B$$fShowEither,dShow$0,dShow$1));return (x$3)=>H.a(H.e(dShow$2).showsPrec,[0,x$3,H.n(0)]);};
+  H.B$LynRtTypes$$cshow$2 = (x$0)=>H.a(H.e(H.B$$fShowOrdering).showsPrec,[0,x$0,H.n(0)]);
+  H.B$LynRtTypes$$cshowList = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowMaybe,dShow$0));return (ls$2,s$3)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$1).showsPrec,0)),ls$2,s$3]);};
+  H.B$LynRtTypes$$cshowList$1 = (dShow$0,dShow$1)=>{const dShow$2=H.t(()=>H.a2(H.B$$fShowEither,dShow$0,dShow$1));return (ls$3,s$4)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$2).showsPrec,0)),ls$3,s$4]);};
+  H.B$LynRtTypes$$cshowList$2 = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.B$$fShowOrdering).showsPrec,0)),ls$0,s$1]);
+  H.B$LynRtTypes$$cshowsPrec = (dShow$0,ds$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.a1(H.B$showString,H.s("Nothing"));}const b1$4=wild$3.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,ds$1,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("Just "))),H.t(()=>H.a2(H.e(dShow$0).showsPrec,11,b1$4)))));};
+  H.B$LynRtTypes$$cshowsPrec$1 = (dShow$0,dShow$1,a$2,ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){const b1$5=wild$4.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,a$2,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("Left "))),H.t(()=>H.a2(H.e(dShow$0).showsPrec,11,b1$5)))));}const b1$6=wild$4.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,a$2,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("Right "))),H.t(()=>H.a2(H.e(dShow$1).showsPrec,11,b1$6)))));};
+  H.B$LynRtTypes$$cshowsPrec$2 = (ds$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.a1(H.B$showString,H.s("LT"));}if(wild$2.t===1){return H.a1(H.B$showString,H.s("EQ"));}return H.a1(H.B$showString,H.s("GT"));};
+  H.B$LynRtTypes$$csucc = H.t(()=>(()=>{const dIP$0=null;return (a$1)=>{const a$2=H.e(H.tag(H.e(a$1)));if(H.e(H.a2(H.e(H.B$$fEqInt).$3d_$3d_,H.B$$maxtag_Ordering,H.t(()=>a$2)))){return H.a2(H.B$error,null,H.s("succ{Ordering'}: tried to take `succ' of last tag in enumeration"));}return H.a1(H.B$$tag2con_Ordering,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2b_,H.t(()=>a$2),1)));};})());
+  H.B$LynRtTypes$$csum = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidSum,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableMaybe,dNum$0);
+  H.B$LynRtTypes$$csum$1 = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidSum,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableEither,dNum$0);
+  H.B$LynRtTypes$$csum$2 = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidSum,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableTuple2,dNum$0);
+  H.B$LynRtTypes$$csum$3 = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidSum,dNum$2)),(ds$3)=>ds$3),H.B$$fFoldableNonEmpty,dNum$0);
+  H.B$LynRtTypes$$ctoEnum = H.t(()=>(()=>{const dIP$0=null;return (a$1)=>{if(H.e(H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,a$1,0)),H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,a$1,H.B$$maxtag_Ordering))))){return H.a1(H.B$$tag2con_Ordering,a$1);}return H.a2(H.B$error,null,H.t(()=>H.a2(H.B$$2b_$2b_,H.s("toEnum{Ordering'}: tag ("),H.t(()=>H.a(H.e(H.B$$fShowInt).showsPrec,[0,a$1,H.t(()=>H.a2(H.B$$2b_$2b_,H.s(") is outside of enumeration's range (0,"),H.t(()=>H.a(H.e(H.B$$fShowInt).showsPrec,[0,H.B$$maxtag_Ordering,H.s(")")]))))])))));};})());
+  H.B$LynRtTypes$$ctoList = (t1$0)=>H.a1(H.B$build,(c$1,n$2)=>H.a(H.e(H.B$$fFoldableMaybe).foldr,[c$1,n$2,t1$0]));
+  H.B$LynRtTypes$$ctoList$1 = (t1$0)=>H.a1(H.B$build,(c$1,n$2)=>H.a(H.e(H.B$$fFoldableEither).foldr,[c$1,n$2,t1$0]));
+  H.B$LynRtTypes$$ctoList$2 = (t1$0)=>H.a1(H.B$build,(c$1,n$2)=>H.a(H.e(H.B$$fFoldableTuple2).foldr,[c$1,n$2,t1$0]));
+  H.B$LynRtTypes$$ctoList$3 = (t1$0)=>H.a1(H.B$build,(c$1,n$2)=>H.a(H.e(H.B$$fFoldableNonEmpty).foldr,[c$1,n$2,t1$0]));
+  H.B$LynRtTypes$$ctraverse = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (f$2,ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){return H.a1(H.e(dApplicative$0).pure,H.n(0));}const a1$5=wild$4.a[0];return H.a2(H.e(dFunctor$1).fmap,(b1$6)=>H.c(1,[b1$6]),H.t(()=>H.a1(f$2,a1$5)));};};
+  H.B$LynRtTypes$$ctraverse$1 = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (f$2,ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){const a1$5=wild$4.a[0];return H.a1(H.e(dApplicative$0).pure,H.c(0,[a1$5]));}const a1$6=wild$4.a[0];return H.a2(H.e(dFunctor$1).fmap,(b1$7)=>H.c(1,[b1$7]),H.t(()=>H.a1(f$2,a1$6)));};};
+  H.B$LynRtTypes$$ctraverse$2 = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (f$2,ds$3)=>{const wild$4=H.e(ds$3);const a1$5=wild$4.a[0];const a2$6=wild$4.a[1];return H.a2(H.e(dFunctor$1).fmap,(b2$7)=>H.c(0,[a1$5,b2$7]),H.t(()=>H.a1(f$2,a2$6)));};};
+  H.B$all = (dFoldable$0,p$1)=>H.a2(H.e(dFoldable$0).foldr,(x$2,r$3)=>H.a2(H.B$$26_$26_,H.t(()=>H.a1(p$1,x$2)),r$3),true);
+  H.B$and = (dFoldable$0)=>H.a2(H.e(dFoldable$0).foldr,H.B$$26_$26_,true);
+  H.B$any = (dFoldable$0,p$1)=>H.a2(H.e(dFoldable$0).foldr,(x$2,r$3)=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a1(p$1,x$2)),r$3),false);
+  H.B$ap = (dMonad$0,mf$1,mx$2)=>H.a2(H.e(dMonad$0).$3e_$3e_$3d_,mf$1,(f$3)=>H.a2(H.e(dMonad$0).$3e_$3e_$3d_,mx$2,(x$4)=>H.a1(H.e(dMonad$0).return,H.t(()=>H.a1(f$3,x$4)))));
+  H.B$appEndo = (e$0)=>e$0;
+  H.B$appPrec = H.t(()=>10);
+  H.B$appPrec1 = H.t(()=>11);
+  H.B$applicativeMaybe = (ds$0,ds$1)=>{const fail$3=(ds$2)=>H.n(0);const wild$4=H.e(ds$0);if(wild$4.t===1){const f$5=wild$4.a[0];const wild$6=H.e(ds$1);if(wild$6.t===1){const a$7=wild$6.a[0];return H.c(1,[H.t(()=>H.a1(f$5,a$7))]);}return H.a1(fail$3,H.n(0));}return H.a1(fail$3,H.n(0));};
+  H.B$asTypeOf = H.t(()=>H.B$const);
+  H.B$augment = (f$0)=>H.a1(f$0,(ds$1,ds$2)=>H.c(1,[ds$1,ds$2]));
+  H.B$bool = (f$0,t$1,b$2)=>{if(H.e(b$2)){return t$1;}return f$0;};
+  H.B$boundedEnumFrom = (dEnum$0,dBounded$1,a$2)=>H.a2(H.B$map,H.t(()=>H.e(dEnum$0).toEnum),H.t(()=>H.a2(H.B$up,H.t(()=>H.a1(H.e(dEnum$0).fromEnum,a$2)),H.t(()=>H.a1(H.e(dEnum$0).fromEnum,H.t(()=>H.a2(H.B$asTypeOf,H.t(()=>H.e(dBounded$1).maxBound),a$2)))))));
+  H.B$break = (p$0)=>H.a1(H.B$span,H.t(()=>H.a2(H.B$$,H.B$not,p$0)));
+  H.B$build = (f$0)=>H.a2(f$0,(ds$1,ds$2)=>H.c(1,[ds$1,ds$2]),H.n(0));
+  H.B$catMaybes = (l$0)=>{const ds$1=(p2_1)=>{for(;;){const ds$3=p2_1;const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const wild$7=H.e(ds$5);if(wild$7.t===1){const a$8=wild$7.a[0];return H.c(1,[a$8,H.t(()=>H.a1(ds$1,ds$6))]);}const q9_1=ds$6;p2_1=q9_1;continue;}};return H.a1(ds$1,l$0);};
+  H.B$chr = H.t(()=>H.J$chrC);
+  H.B$clamp = (dOrd$0,ds$1,a$2)=>{const wild$3=H.e(ds$1);const lo$4=wild$3.a[0];const hi$5=wild$3.a[1];return H.a2(H.e(dOrd$0).min,hi$5,H.t(()=>H.a2(H.e(dOrd$0).max,a$2,lo$4)));};
+  H.B$cmp3 = (a$0,b$1)=>{if(H.e(H.a2(H.J$less,a$0,b$1))){return H.n(0);}if(H.e(H.a2(H.J$same,a$0,b$1))){return H.n(1);}return H.n(2);};
+  H.B$comparing = (dOrd$0,f$1,a$2,b$3)=>H.a2(H.e(dOrd$0).compare,H.t(()=>H.a1(f$1,a$2)),H.t(()=>H.a1(f$1,b$3)));
+  H.B$concat = (dFoldable$0)=>H.a2(H.e(dFoldable$0).foldr,H.B$$2b_$2b_,H.n(0));
+  H.B$concatMap = (dFoldable$0,f$1)=>H.a2(H.e(dFoldable$0).foldr,(x$2,r$3)=>H.a2(H.B$$2b_$2b_,H.t(()=>H.a1(f$1,x$2)),r$3),H.n(0));
+  H.B$const = (x$0,ds$1)=>x$0;
+  H.B$curry = (f$0,a$1,b$2)=>H.a1(f$0,H.c(0,[a$1,b$2]));
+  H.B$cycle = (dIP$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.a1(H.J$failJ,H.s("Prelude.cycle: empty list"));}const r$3=H.t(()=>H.a2(H.B$$2b_$2b_,ds$1,r$3));return r$3;};
+  H.B$delete = (dEq$0)=>H.a1(H.B$deleteBy,H.t(()=>H.e(dEq$0).$3d_$3d_));
+  H.B$deleteBy = (eq$0,x$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}const y$4=wild$3.a[0];const r$5=wild$3.a[1];if(H.e(H.a2(eq$0,x$1,y$4))){return r$5;}return H.c(1,[y$4,H.t(()=>H.a(H.B$deleteBy,[eq$0,x$1,r$5]))]);};
+  H.B$denominator = (ds$0)=>{const wild$1=H.e(ds$0);const b$3=wild$1.a[1];return b$3;};
+  H.B$digitToInt = (c$0)=>{if(H.e(H.a1(H.B$isDigit,c$0))){return H.a2(H.e(H.B$$fNumInt).$2d_,H.t(()=>H.a1(H.J$ordC,c$0)),48);}if(H.e(H.a1(H.B$isHexDigit,c$0))){const n$1=H.t(()=>H.a1(H.J$ordC,c$0));if(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,n$1,97))){return H.a2(H.e(H.B$$fNumInt).$2d_,n$1,87);}return H.a2(H.e(H.B$$fNumInt).$2d_,n$1,55);}return H.a1(H.J$failJ,H.t(()=>H.a2(H.B$$2b_$2b_,H.s("Char.digitToInt: not a digit "),H.t(()=>H.a1(H.e(H.B$$fShowChar).show,c$0)))));};
+  H.B$drop = (p0_1,p0_2)=>{for(;;){const n$1=p0_1,l$2=p0_2;if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,n$1,0))){return l$2;}const wild$3=H.e(l$2);if(wild$3.t===0){return H.n(0);}const r$5=wild$3.a[1];const q6_1=H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,n$1,1)),q6_2=r$5;p0_1=q6_1;p0_2=q6_2;continue;}};
+  H.B$dropWhile = (p0_1,p0_2)=>{for(;;){const p$1=p0_1,l$2=p0_2;const wild$3=H.e(l$2);if(wild$3.t===0){return H.n(0);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];if(H.e(H.a1(p$1,x$4))){const q6_1=p$1,q6_2=r$5;p0_1=q6_1;p0_2=q6_2;continue;}return l$2;}};
+  H.B$dropWhileEnd = (p$0)=>{return H.a2(H.B$list_foldr,(x$1,r$2)=>{if(H.e(H.a2(H.B$$26_$26_,H.t(()=>H.a1(p$0,x$1)),H.t(()=>H.a1(H.e(H.B$$fFoldableList).null,r$2))))){return H.n(0);}return H.c(1,[x$1,r$2]);},H.n(0));};
+  H.B$dummyI = H.t(()=>H.B$upToI);
+  H.B$efdtIntFB = (c$0,z$1,a$2,b$3,d$4)=>H.a(H.B$list_foldr,[c$0,z$1,H.t(()=>H.a(H.B$steps,[a$2,b$3,d$4]))]);
+  H.B$eftCharFB = H.t(()=>H.B$eftIntFB);
+  H.B$eftIntFB = (c$0,z$1,a$2,b$3)=>H.a(H.B$list_foldr,[c$0,z$1,H.t(()=>H.a2(H.B$up,a$2,b$3))]);
+  H.B$either = (f$0,g$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){const a$4=wild$3.a[0];return H.a1(f$0,a$4);}const b$5=wild$3.a[0];return H.a1(g$1,b$5);};
+  H.B$elemIndex = (dEq$0,x$1)=>H.a1(H.B$findIndex,H.t(()=>H.a1(H.e(dEq$0).$3d_$3d_,x$1)));
+  H.B$elemIndices = (dEq$0,x$1)=>H.a1(H.B$findIndices,H.t(()=>H.a1(H.e(dEq$0).$3d_$3d_,x$1)));
+  H.B$error = (dIP$0,s$1)=>H.a1(H.J$failJ,s$1);
+  H.B$errorWithoutStackTrace = (s$0)=>H.a1(H.J$failJ,s$0);
+  H.B$even = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);const dEq$3=H.t(()=>H.e(H.e(dReal$1).$p2Real).$p1Ord);return (n$4)=>H.a2(H.e(dEq$3).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,n$4,H.t(()=>H.a1(H.e(dNum$2).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$2).fromInteger,0)));};
+  H.B$filter = (p0_1,p0_2)=>{for(;;){const p$1=p0_1,ds$2=p0_2;const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];if(H.e(H.a1(p$1,x$4))){return H.c(1,[x$4,H.t(()=>H.a2(H.B$filter,p$1,r$5))]);}const q6_1=p$1,q6_2=r$5;p0_1=q6_1;p0_2=q6_2;continue;}};
+  H.B$filterM = (dApplicative$0,p$1)=>{return H.a2(H.B$list_foldr,(x$2)=>{return H.a2(H.e(dApplicative$0).liftA2,(ok$3)=>{if(H.e(ok$3)){return (ds$4)=>H.c(1,[x$2,ds$4]);}return H.B$id;},H.t(()=>H.a1(p$1,x$2)));},H.t(()=>H.a1(H.e(dApplicative$0).pure,H.n(0))));};
+  H.B$find = (dFoldable$0,p$1)=>{return H.a2(H.e(dFoldable$0).foldr,(x$2,r$3)=>{if(H.e(H.a1(p$1,x$2))){return H.c(1,[x$2]);}return r$3;},H.n(0));};
+  H.B$findIndex = (p$0,l$1)=>H.a1(H.B$listToMaybe,H.t(()=>H.a2(H.B$findIndices,p$0,l$1)));
+  H.B$findIndices = (p$0,l$1)=>{const ds$2=(p3_1)=>{for(;;){const ds$4=p3_1;const ds$5=H.e(ds$4);if(ds$5.t===0){return H.n(0);}const ds$6=ds$5.a[0];const ds$7=ds$5.a[1];const wild$8=H.e(ds$6);const x$9=wild$8.a[0];const i$10=wild$8.a[1];if(H.e(H.a1(p$0,x$9))){return H.c(1,[i$10,H.t(()=>H.a1(ds$2,ds$7))]);}const q11_1=ds$7;p3_1=q11_1;continue;}};return H.a1(ds$2,H.t(()=>H.a2(H.B$zip,l$1,H.t(()=>H.a1(H.e(H.B$$fEnumInt).enumFrom,0)))));};
+  H.B$fix = (f$0)=>{const x$1=H.t(()=>H.a1(f$0,x$1));return x$1;};
+  H.B$flip = (f$0,x$1,y$2)=>H.a2(f$0,y$2,x$1);
+  H.B$foldM = (dFoldable$0,dMonad$1,f$2,z$3,t$4)=>{const eta$5=H.t(()=>H.a1(H.e(dFoldable$0).toList,t$4));const go$6=(a$7,ds$8)=>{const wild$9=H.e(ds$8);if(wild$9.t===0){return H.a1(H.e(dMonad$1).return,a$7);}const x$10=wild$9.a[0];const r$11=wild$9.a[1];return H.a2(H.e(dMonad$1).$3e_$3e_$3d_,H.t(()=>H.a2(f$2,a$7,x$10)),(b$12)=>H.a2(go$6,b$12,r$11));};return H.a2(go$6,z$3,eta$5);};
+  H.B$foldM_ = (dFoldable$0,dMonad$1,f$2,z$3,t$4)=>H.a2(H.e(dMonad$1).$3e_$3e_,H.t(()=>H.a(H.B$foldM,[dFoldable$0,dMonad$1,f$2,z$3,t$4])),H.t(()=>H.a1(H.e(dMonad$1).return,H.n(0))));
+  H.B$for = (dTraversable$0,dApplicative$1,t$2,f$3)=>H.a(H.e(dTraversable$0).traverse,[dApplicative$1,f$3,t$2]);
+  H.B$forM = (dTraversable$0,dApplicative$1,t$2,f$3)=>H.a(H.e(dTraversable$0).traverse,[dApplicative$1,f$3,t$2]);
+  H.B$forM_ = (dFoldable$0,dMonad$1,t$2,f$3)=>H.a(H.B$mapM_,[dFoldable$0,dMonad$1,f$3,t$2]);
+  H.B$for_ = (dFoldable$0,dMonad$1,t$2,f$3)=>H.a(H.B$mapM_,[dFoldable$0,dMonad$1,f$3,t$2]);
+  H.B$forever = (dMonad$0,a$1)=>H.a2(H.e(dMonad$0).$3e_$3e_,a$1,H.t(()=>H.a2(H.B$forever,dMonad$0,a$1)));
+  H.B$fromIntegral = (dIntegral$0,dNum$1,a$2)=>H.a1(H.e(dNum$1).fromInteger,H.t(()=>H.a1(H.e(dIntegral$0).toInteger,a$2)));
+  H.B$fromJust = (dIP$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.a1(H.J$failJ,H.s("Maybe.fromJust: Nothing"));}const a$3=wild$2.a[0];return a$3;};
+  H.B$fromLeft = (d$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){const a$3=wild$2.a[0];return a$3;}return d$0;};
+  H.B$fromMaybe = (d$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return d$0;}const a$3=wild$2.a[0];return a$3;};
+  H.B$fromRight = (d$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===1){const a$3=wild$2.a[0];return a$3;}return d$0;};
+  H.B$fst = (ds$0)=>{const wild$1=H.e(ds$0);const a$2=wild$1.a[0];return a$2;};
+  H.B$gcd = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);return (a$3,b$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$6=H.t(()=>H.e(dReal$5).$p1Real);const dEq$7=H.t(()=>H.e(H.e(dReal$5).$p2Real).$p1Ord);const go$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$6).fromInteger,0))))){return x$10;}const q12_1=y$11,q12_2=H.t(()=>H.a2(H.e(dIntegral$0).rem,x$10,y$11));p9_1=q12_1;p9_2=q12_2;continue;}};return H.a2(go$8,H.t(()=>H.a1(H.e(dNum$2).abs,a$3)),H.t(()=>H.a1(H.e(dNum$2).abs,b$4)));};};
+  H.B$genericLength = (dNum$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.a1(H.e(dNum$0).fromInteger,0);}const r$4=wild$2.a[1];return H.a2(H.e(dNum$0).$2b_,H.t(()=>H.a1(H.e(dNum$0).fromInteger,1)),H.t(()=>H.a2(H.B$genericLength,dNum$0,r$4)));};
+  H.B$group = (dEq$0)=>H.a1(H.B$groupBy,H.t(()=>H.e(dEq$0).$3d_$3d_));
+  H.B$groupBy = (eq$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const x$3=wild$2.a[0];const r$4=wild$2.a[1];const ds$5=H.t(()=>H.a2(H.B$span,H.t(()=>H.a1(eq$0,x$3)),r$4));return H.c(1,[H.c(1,[x$3,H.t(()=>(()=>{const wild$6=H.e(ds$5);const a$7=wild$6.a[0];return a$7;})())]),H.t(()=>H.a2(H.B$groupBy,eq$0,H.t(()=>(()=>{const wild$9=H.e(ds$5);const b$11=wild$9.a[1];return b$11;})())))]);};
+  H.B$guard = (dAlternative$0)=>{const dApplicative$1=H.t(()=>H.e(dAlternative$0).$p1Alternative);return (c$2)=>{if(H.e(c$2)){return H.a1(H.e(dApplicative$1).pure,H.n(0));}return H.e(dAlternative$0).empty;};};
+  H.B$head = (dIP$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.a1(H.J$failJ,H.s("Prelude.head: empty list"));}const x$3=wild$2.a[0];return x$3;};
+  H.B$id = (x$0)=>x$0;
+  H.B$ignoreF = H.t(()=>H.B$void);
+  H.B$init = (dIP$0)=>{const go$7=H.t(()=>(()=>{const go$1=(x$2,ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){return H.n(0);}const y$5=wild$4.a[0];const r$6=wild$4.a[1];return H.c(1,[x$2,H.t(()=>H.a2(go$1,y$5,r$6))]);};return go$1;})());return (ds$8)=>{const wild$9=H.e(ds$8);if(wild$9.t===0){return H.a1(H.J$failJ,H.s("Prelude.init: empty list"));}const x$10=wild$9.a[0];const r$11=wild$9.a[1];return H.a2(go$7,x$10,r$11);};};
+  H.B$inits = (l$0)=>{return H.c(1,[H.n(0),H.t(()=>(()=>{const wild$1=H.e(l$0);if(wild$1.t===0){return H.n(0);}const x$2=wild$1.a[0];const r$3=wild$1.a[1];return H.a2(H.B$map,(ds$4)=>H.c(1,[x$2,ds$4]),H.t(()=>H.a1(H.B$inits,r$3)));})())]);};
+  H.B$insert = (dOrd$0)=>H.a1(H.B$insertBy,H.t(()=>H.e(dOrd$0).compare));
+  H.B$insertBy = (cmp$0,x$1,l$2)=>{const wild$3=H.e(l$2);if(wild$3.t===0){return H.c(1,[x$1,H.n(0)]);}const y$4=wild$3.a[0];const r$5=wild$3.a[1];const wild$6=H.e(H.a2(cmp$0,x$1,y$4));if(wild$6.t===2){return H.c(1,[y$4,H.t(()=>H.a(H.B$insertBy,[cmp$0,x$1,r$5]))]);}return H.c(1,[x$1,l$2]);};
+  H.B$intToDigit = (n$0)=>{if(H.e(H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,n$0,0)),H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3c_,n$0,10))))){return H.a1(H.J$chrC,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2b_,n$0,48)));}if(H.e(H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,n$0,10)),H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3c_,n$0,16))))){return H.a1(H.J$chrC,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2b_,n$0,87)));}return H.a1(H.J$failJ,H.t(()=>H.a2(H.B$$2b_$2b_,H.s("Char.intToDigit: not a digit "),H.t(()=>H.a1(H.e(H.B$$fShowInt).show,n$0)))));};
+  H.B$intercalate = (s$0,l$1)=>H.a2(H.B$concat,H.B$$fFoldableList,H.t(()=>H.a2(H.B$intersperse,s$0,l$1)));
+  H.B$intersect = (dEq$0,a$1,b$2)=>{const ds$3=(p4_1)=>{for(;;){const ds$5=p4_1;const ds$6=H.e(ds$5);if(ds$6.t===0){return H.n(0);}const ds$7=ds$6.a[0];const ds$8=ds$6.a[1];if(H.e(H.a(H.B$any,[H.B$$fFoldableList,H.t(()=>H.a1(H.e(dEq$0).$3d_$3d_,ds$7)),b$2]))){return H.c(1,[ds$7,H.t(()=>H.a1(ds$3,ds$8))]);}const q9_1=ds$8;p4_1=q9_1;continue;}};return H.a1(ds$3,a$1);};
+  H.B$intersperse = (s$0)=>{const go$6=H.t(()=>(()=>{const go$1=(ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];return H.c(1,[s$0,H.c(1,[x$4,H.t(()=>H.a1(go$1,r$5))])]);};return go$1;})());return (ds$7)=>{const wild$8=H.e(ds$7);if(wild$8.t===0){return H.n(0);}const x$9=wild$8.a[0];const r$10=wild$8.a[1];return H.c(1,[x$9,H.t(()=>H.a1(go$6,r$10))]);};};
+  H.B$isAlpha = H.t(()=>H.a1(H.J$classC,"alpha"));
+  H.B$isAlphaNum = H.t(()=>H.a1(H.J$classC,"alnum"));
+  H.B$isAscii = (c$0)=>H.a2(H.e(H.B$$fOrdInt).$3c_,H.t(()=>H.a1(H.J$ordC,c$0)),128);
+  H.B$isAsciiLower = H.t(()=>H.a1(H.J$classC,"az"));
+  H.B$isAsciiUpper = H.t(()=>H.a1(H.J$classC,"AZ"));
+  H.B$isControl = H.t(()=>H.a1(H.J$classC,"control"));
+  H.B$isDigit = H.t(()=>H.a1(H.J$classC,"digit"));
+  H.B$isHexDigit = H.t(()=>H.a1(H.J$classC,"hex"));
+  H.B$isInfixOf = (dEq$0,a$1,b$2)=>H.a2(H.B$or,H.B$$fFoldableList,H.t(()=>H.a2(H.B$map,H.t(()=>H.a2(H.B$isPrefixOf,dEq$0,a$1)),H.t(()=>H.a1(H.B$tails,b$2)))));
+  H.B$isJust = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return false;}return true;};
+  H.B$isLeft = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return true;}return false;};
+  H.B$isLetter = H.t(()=>H.a1(H.J$classC,"alpha"));
+  H.B$isLower = H.t(()=>H.a1(H.J$classC,"lower"));
+  H.B$isNothing = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return true;}return false;};
+  H.B$isNumber = H.t(()=>H.a1(H.J$classC,"number"));
+  H.B$isOctDigit = H.t(()=>H.a1(H.J$classC,"oct"));
+  H.B$isPrefixOf = (dEq$0,ds$1,ds$2)=>{const fail$4=(ds$3)=>H.e(H.a1(H.B$patError,"rt/LynRt/Base.hs:191:15-98|\\cases"));const wild$5=H.e(ds$1);if(wild$5.t===0){return true;}const wild$6=H.e(ds$2);if(wild$6.t===0){return false;}const wild$7=H.e(ds$1);if(wild$7.t===1){const x$8=wild$7.a[0];const a$9=wild$7.a[1];const wild$10=H.e(ds$2);if(wild$10.t===1){const y$11=wild$10.a[0];const b$12=wild$10.a[1];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(dEq$0).$3d_$3d_,x$8,y$11)),H.t(()=>H.a(H.B$isPrefixOf,[dEq$0,a$9,b$12])));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));};
+  H.B$isPrint = H.t(()=>H.a1(H.J$classC,"print"));
+  H.B$isPunctuation = H.t(()=>H.a1(H.J$classC,"punct"));
+  H.B$isRight = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return false;}return true;};
+  H.B$isSeparator = H.t(()=>H.a1(H.J$classC,"separator"));
+  H.B$isSpace = H.t(()=>H.a1(H.J$classC,"space"));
+  H.B$isSubsequenceOf = (p0_1,p0_2,p0_3)=>{for(;;){const dEq$1=p0_1,ds$2=p0_2,ds$3=p0_3;const fail$5=(ds$4)=>H.e(H.a1(H.B$patError,"rt/LynRt/Base.hs:194:20-141|\\cases"));const wild$6=H.e(ds$2);if(wild$6.t===0){return true;}const wild$7=H.e(ds$3);if(wild$7.t===0){return false;}const wild$8=H.e(ds$2);if(wild$8.t===1){const x$9=wild$8.a[0];const r$10=wild$8.a[1];const wild$11=H.e(ds$3);if(wild$11.t===1){const y$12=wild$11.a[0];const b$13=wild$11.a[1];if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,x$9,y$12))){const q14_1=dEq$1,q14_2=r$10,q14_3=b$13;p0_1=q14_1;p0_2=q14_2;p0_3=q14_3;continue;}const q15_1=dEq$1,q15_2=ds$2,q15_3=b$13;p0_1=q15_1;p0_2=q15_2;p0_3=q15_3;continue;}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));}};
+  H.B$isSuffixOf = (dEq$0,a$1,b$2)=>H.a(H.B$isPrefixOf,[dEq$0,H.t(()=>H.a1(H.B$reverse,a$1)),H.t(()=>H.a1(H.B$reverse,b$2))]);
+  H.B$isSymbol = H.t(()=>H.a1(H.J$classC,"symbol"));
+  H.B$isUpper = H.t(()=>H.a1(H.J$classC,"upper"));
+  H.B$iterate = (f$0,x$1)=>H.c(1,[x$1,H.t(()=>H.a2(H.B$iterate,f$0,H.t(()=>H.a1(f$0,x$1))))]);
+  H.B$join = (dMonad$0,m$1)=>H.a2(H.e(dMonad$0).$3e_$3e_$3d_,m$1,H.B$id);
+  H.B$last = (dIP$0)=>{const go$9=H.t(()=>(()=>{const go$1=(p2_1,p2_2)=>{for(;;){const x$3=p2_1,ds$4=p2_2;const wild$5=H.e(ds$4);if(wild$5.t===0){return x$3;}const y$6=wild$5.a[0];const r$7=wild$5.a[1];const q8_1=y$6,q8_2=r$7;p2_1=q8_1;p2_2=q8_2;continue;}};return go$1;})());return (ds$10)=>{const wild$11=H.e(ds$10);if(wild$11.t===0){return H.a1(H.J$failJ,H.s("Prelude.last: empty list"));}const x$12=wild$11.a[0];const r$13=wild$11.a[1];return H.a2(go$9,x$12,r$13);};};
+  H.B$lcm = (dIntegral$0)=>{const dReal$1=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$2=H.t(()=>H.e(dReal$1).$p1Real);const dOrd$3=H.t(()=>H.e(dReal$1).$p2Real);const dEq$4=H.t(()=>H.e(dOrd$3).$p1Ord);return (a$5,b$6)=>{if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(dEq$4).$3d_$3d_,a$5,H.t(()=>H.a1(H.e(dNum$2).fromInteger,0)))),H.t(()=>H.a2(H.e(dEq$4).$3d_$3d_,b$6,H.t(()=>H.a1(H.e(dNum$2).fromInteger,0))))))){return H.a1(H.e(dNum$2).fromInteger,0);}return H.a1(H.e(dNum$2).abs,H.t(()=>H.a2(H.e(dNum$2).$2a_,H.t(()=>H.a2(H.e(dIntegral$0).quot,a$5,H.t(()=>H.a(H.B$gcd,[dIntegral$0,a$5,b$6])))),b$6)));};};
+  H.B$lefts = (l$0)=>{const ds$1=(p2_1)=>{for(;;){const ds$3=p2_1;const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const wild$7=H.e(ds$5);if(wild$7.t===0){const a$8=wild$7.a[0];return H.c(1,[a$8,H.t(()=>H.a1(ds$1,ds$6))]);}const q9_1=ds$6;p2_1=q9_1;continue;}};return H.a1(ds$1,l$0);};
+  H.B$liftA = (dMonad$0)=>H.e(H.e(H.e(dMonad$0).$p1Monad).$p1Applicative).fmap;
+  H.B$liftA2 = (dMonad$0)=>H.e(H.e(dMonad$0).$p1Monad).liftA2;
+  H.B$liftM = (dMonad$0)=>H.e(H.e(H.e(dMonad$0).$p1Monad).$p1Applicative).fmap;
+  H.B$liftM2 = (dMonad$0)=>H.e(H.e(dMonad$0).$p1Monad).liftA2;
+  H.B$lines = (s$0)=>{if(H.e(H.a1(H.e(H.B$$fFoldableList).null,s$0))){return H.n(0);}const ds$4=H.t(()=>H.a2(H.B$break,H.t(()=>(()=>{const v$1=H.t(()=>H.e(H.B$$fEqChar).$3d_$3d_);const v$2=10;return (v$3)=>H.a2(v$1,v$3,v$2);})()),s$0));return H.c(1,[H.t(()=>(()=>{const wild$5=H.e(ds$4);const l$6=wild$5.a[0];return l$6;})()),H.t(()=>(()=>{const wild$11=H.e((()=>{const wild$8=H.e(ds$4);const r$10=wild$8.a[1];return r$10;})());if(wild$11.t===0){return H.n(0);}const t$13=wild$11.a[1];return H.a1(H.B$lines,t$13);})())]);};
+  H.B$listFoldl = (p0_1,p0_2,p0_3)=>{for(;;){const f$1=p0_1,z$2=p0_2,ds$3=p0_3;const wild$4=H.e(ds$3);if(wild$4.t===0){return z$2;}const x$5=wild$4.a[0];const r$6=wild$4.a[1];const wild$7=H.e(H.a2(f$1,z$2,x$5));const q8_1=f$1,q8_2=wild$7,q8_3=r$6;p0_1=q8_1;p0_2=q8_2;p0_3=q8_3;continue;}};
+  H.B$listFoldlLazy = (p0_1,p0_2,p0_3)=>{for(;;){const f$1=p0_1,z$2=p0_2,ds$3=p0_3;const wild$4=H.e(ds$3);if(wild$4.t===0){return z$2;}const x$5=wild$4.a[0];const r$6=wild$4.a[1];const q7_1=f$1,q7_2=H.t(()=>H.a2(f$1,z$2,x$5)),q7_3=r$6;p0_1=q7_1;p0_2=q7_2;p0_3=q7_3;continue;}};
+  H.B$listToMaybe = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return H.n(0);}const a$2=wild$1.a[0];return H.c(1,[a$2]);};
+  H.B$list_foldr = (f$0,z$1)=>{const go$2=(ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){return z$1;}const x$5=wild$4.a[0];const r$6=wild$4.a[1];return H.a2(f$0,x$5,H.t(()=>H.a1(go$2,r$6)));};return go$2;};
+  H.B$list_length = H.t(()=>(()=>{const go$0=(p1_1,p1_2)=>{for(;;){const n$2=p1_1,l$3=p1_2;const wild$4=H.e(n$2);const wild$5=H.e(l$3);if(wild$5.t===0){return n$2;}const r$7=wild$5.a[1];const q8_1=H.t(()=>H.a2(H.e(H.B$$fNumInt).$2b_,n$2,1)),q8_2=r$7;p1_1=q8_1;p1_2=q8_2;continue;}};return H.a1(go$0,0);})());
+  H.B$litChar = (c$0,s$1)=>{const n$2=H.t(()=>H.a1(H.J$ordC,c$0));if(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_,n$2,127))){return H.c(1,[92,H.t(()=>H.a2(H.B$$2b_$2b_,H.t(()=>H.a1(H.J$showInt,H.t(()=>H.a1(H.J$fromInt,n$2)))),s$1))]);}if(H.e(H.a2(H.J$same,n$2,127))){return H.a2(H.B$$2b_$2b_,H.s("\\DEL"),s$1);}if(H.e(H.a2(H.J$same,n$2,92))){return H.a2(H.B$$2b_$2b_,H.s("\\\\"),s$1);}if(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,n$2,32))){return H.c(1,[c$0,s$1]);}if(H.e(H.a2(H.J$same,n$2,7))){return H.a2(H.B$$2b_$2b_,H.s("\\a"),s$1);}if(H.e(H.a2(H.J$same,n$2,8))){return H.a2(H.B$$2b_$2b_,H.s("\\b"),s$1);}if(H.e(H.a2(H.J$same,n$2,9))){return H.a2(H.B$$2b_$2b_,H.s("\\t"),s$1);}if(H.e(H.a2(H.J$same,n$2,10))){return H.a2(H.B$$2b_$2b_,H.s("\\n"),s$1);}if(H.e(H.a2(H.J$same,n$2,11))){return H.a2(H.B$$2b_$2b_,H.s("\\v"),s$1);}if(H.e(H.a2(H.J$same,n$2,12))){return H.a2(H.B$$2b_$2b_,H.s("\\f"),s$1);}if(H.e(H.a2(H.J$same,n$2,13))){return H.a2(H.B$$2b_$2b_,H.s("\\r"),s$1);}return H.c(1,[92,H.t(()=>H.a2(H.B$$2b_$2b_,H.t(()=>H.a(H.B$$21_$21_,[null,H.c(1,[H.s("NUL"),H.c(1,[H.s("SOH"),H.c(1,[H.s("STX"),H.c(1,[H.s("ETX"),H.c(1,[H.s("EOT"),H.c(1,[H.s("ENQ"),H.c(1,[H.s("ACK"),H.c(1,[H.s("a"),H.c(1,[H.s("b"),H.c(1,[H.s("t"),H.c(1,[H.s("n"),H.c(1,[H.s("v"),H.c(1,[H.s("f"),H.c(1,[H.s("r"),H.c(1,[H.s("SO"),H.c(1,[H.s("SI"),H.c(1,[H.s("DLE"),H.c(1,[H.s("DC1"),H.c(1,[H.s("DC2"),H.c(1,[H.s("DC3"),H.c(1,[H.s("DC4"),H.c(1,[H.s("NAK"),H.c(1,[H.s("SYN"),H.c(1,[H.s("ETB"),H.c(1,[H.s("CAN"),H.c(1,[H.s("EM"),H.c(1,[H.s("SUB"),H.c(1,[H.s("ESC"),H.c(1,[H.s("FS"),H.c(1,[H.s("GS"),H.c(1,[H.s("RS"),H.c(1,[H.s("US"),H.n(0)])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])])]),n$2])),s$1))]);};
+  H.B$lookup = (p0_1,p0_2,p0_3)=>{for(;;){const dEq$1=p0_1,k$2=p0_2,ds$3=p0_3;const wild$4=H.e(ds$3);if(wild$4.t===0){return H.n(0);}const ds$5=wild$4.a[0];const r$6=wild$4.a[1];const wild$7=H.e(ds$5);const a$8=wild$7.a[0];const b$9=wild$7.a[1];if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,k$2,a$8))){return H.c(1,[b$9]);}const q10_1=dEq$1,q10_2=k$2,q10_3=r$6;p0_1=q10_1;p0_2=q10_2;p0_3=q10_3;continue;}};
+  H.B$map = (f$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const x$3=wild$2.a[0];const r$4=wild$2.a[1];return H.c(1,[H.t(()=>H.a1(f$0,x$3)),H.t(()=>H.a2(H.B$map,f$0,r$4))]);};
+  H.B$mapAccumL = (f$0,s$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.c(0,[s$1,H.n(0)]);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];const ds$6=H.t(()=>H.a2(f$0,s$1,x$4));const ds$10=H.t(()=>H.a(H.B$mapAccumL,[f$0,H.t(()=>(()=>{const wild$7=H.e(ds$6);const s1$8=wild$7.a[0];return s1$8;})()),r$5]));return H.c(0,[H.t(()=>(()=>{const wild$11=H.e(ds$10);const s2$12=wild$11.a[0];return s2$12;})()),H.c(1,[H.t(()=>(()=>{const wild$14=H.e(ds$6);const y$16=wild$14.a[1];return y$16;})()),H.t(()=>(()=>{const wild$17=H.e(ds$10);const ys$19=wild$17.a[1];return ys$19;})())])]);};
+  H.B$mapAccumR = (f$0,s$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.c(0,[s$1,H.n(0)]);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];const ds$6=H.t(()=>H.a(H.B$mapAccumR,[f$0,s$1,r$5]));const ds$10=H.t(()=>H.a2(f$0,H.t(()=>(()=>{const wild$7=H.e(ds$6);const s1$8=wild$7.a[0];return s1$8;})()),x$4));return H.c(0,[H.t(()=>(()=>{const wild$11=H.e(ds$10);const s2$12=wild$11.a[0];return s2$12;})()),H.c(1,[H.t(()=>(()=>{const wild$14=H.e(ds$10);const y$16=wild$14.a[1];return y$16;})()),H.t(()=>(()=>{const wild$17=H.e(ds$6);const ys$19=wild$17.a[1];return ys$19;})())])]);};
+  H.B$mapAndUnzipM = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (f$2,l$3)=>H.a2(H.e(dFunctor$1).fmap,H.B$unzip,H.t(()=>H.a(H.e(H.B$$fTraversableList).traverse,[dApplicative$0,f$2,l$3])));};
+  H.B$mapFB = (c$0,f$1,x$2,r$3)=>H.a2(c$0,H.t(()=>H.a1(f$1,x$2)),r$3);
+  H.B$mapM_ = (dFoldable$0,dMonad$1,f$2)=>H.a2(H.e(dFoldable$0).foldr,(x$3,r$4)=>H.a2(H.e(dMonad$1).$3e_$3e_,H.t(()=>H.a1(f$2,x$3)),r$4),H.t(()=>H.a1(H.e(dMonad$1).return,H.n(0))));
+  H.B$mapMaybe = (p0_1,p0_2)=>{for(;;){const f$1=p0_1,ds$2=p0_2;const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}const a$4=wild$3.a[0];const r$5=wild$3.a[1];const wild$6=H.e(H.a1(f$1,a$4));if(wild$6.t===0){const q7_1=f$1,q7_2=r$5;p0_1=q7_1;p0_2=q7_2;continue;}const b$8=wild$6.a[0];return H.c(1,[b$8,H.t(()=>H.a2(H.B$mapMaybe,f$1,r$5))]);}};
+  H.B$maxInt = H.t(()=>9223372036854775807n);
+  H.B$maximumBy = (dFoldable$0,cmp$1)=>{return H.a1(H.e(dFoldable$0).foldl1,(a$2,b$3)=>{const wild$4=H.e(H.a2(cmp$1,a$2,b$3));if(wild$4.t===2){return a$2;}return b$3;});};
+  H.B$maybe = (n$0,f$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return n$0;}const a$4=wild$3.a[0];return H.a1(f$1,a$4);};
+  H.B$maybeToList = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return H.n(0);}const a$2=wild$1.a[0];return H.c(1,[a$2,H.n(0)]);};
+  H.B$minInt = H.t(()=>H.a1(H.e(H.B$$fNumInt).negate,H.t(()=>(-9223372036854775808n))));
+  H.B$minimumBy = (dFoldable$0,cmp$1)=>{return H.a1(H.e(dFoldable$0).foldl1,(a$2,b$3)=>{const wild$4=H.e(H.a2(cmp$1,a$2,b$3));if(wild$4.t===2){return b$3;}return a$2;});};
+  H.B$not = (a$0)=>{if(H.e(a$0)){return false;}return true;};
+  H.B$notElem = (dFoldable$0,dEq$1,x$2,t$3)=>H.a1(H.B$not,H.t(()=>H.a(H.e(dFoldable$0).elem,[dEq$1,x$2,t$3])));
+  H.B$nub = (dEq$0)=>H.a1(H.B$nubBy,H.t(()=>H.e(dEq$0).$3d_$3d_));
+  H.B$nubBy = (eq$0)=>{const go$1=(p2_1,p2_2)=>{for(;;){const ds$3=p2_1,ds$4=p2_2;const wild$5=H.e(ds$4);if(wild$5.t===0){return H.n(0);}const x$6=wild$5.a[0];const r$7=wild$5.a[1];if(H.e(H.a(H.B$any,[H.B$$fFoldableList,(v$8)=>H.a2(eq$0,v$8,x$6),ds$3]))){const q9_1=ds$3,q9_2=r$7;p2_1=q9_1;p2_2=q9_2;continue;}return H.c(1,[x$6,H.t(()=>H.a2(go$1,H.c(1,[x$6,ds$3]),r$7))]);}};return H.a1(go$1,H.n(0));};
+  H.B$numerator = (ds$0)=>{const wild$1=H.e(ds$0);const a$2=wild$1.a[0];return a$2;};
+  H.B$odd = (dIntegral$0,n$1)=>H.a1(H.B$not,H.t(()=>H.a2(H.B$even,dIntegral$0,n$1)));
+  H.B$on = (op$0,f$1,a$2,b$3)=>H.a2(op$0,H.t(()=>H.a1(f$1,a$2)),H.t(()=>H.a1(f$1,b$3)));
+  H.B$or = (dFoldable$0)=>H.a2(H.e(dFoldable$0).foldr,H.B$$7c_$7c_,false);
+  H.B$ord = H.t(()=>H.J$ordC);
+  H.B$otherwise = H.t(()=>true);
+  H.B$partition = (p$0,l$1)=>H.c(0,[H.t(()=>H.a2(H.B$filter,p$0,l$1)),H.t(()=>H.a2(H.B$filter,H.t(()=>H.a2(H.B$$,H.B$not,p$0)),l$1))]);
+  H.B$partitionEithers = (l$0)=>{return H.c(0,[H.t(()=>(()=>{const ds$1=(p2_1)=>{for(;;){const ds$3=p2_1;const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const wild$7=H.e(ds$5);if(wild$7.t===0){const a$8=wild$7.a[0];return H.c(1,[a$8,H.t(()=>H.a1(ds$1,ds$6))]);}const q9_1=ds$6;p2_1=q9_1;continue;}};return H.a1(ds$1,l$0);})()),H.t(()=>(()=>{const ds$10=(p11_1)=>{for(;;){const ds$12=p11_1;const ds$13=H.e(ds$12);if(ds$13.t===0){return H.n(0);}const ds$14=ds$13.a[0];const ds$15=ds$13.a[1];const wild$16=H.e(ds$14);if(wild$16.t===1){const a$17=wild$16.a[0];return H.c(1,[a$17,H.t(()=>H.a1(ds$10,ds$15))]);}const q18_1=ds$15;p11_1=q18_1;continue;}};return H.a1(ds$10,l$0);})())]);};
+  H.B$permutations = (xs0$0)=>{const interleave$24=(t$1,ts$2,xs$3,r$4)=>{const wild$21=H.e((()=>{const go$5=(ds$6,ds$7,q$8)=>{const wild$9=H.e(ds$7);if(wild$9.t===0){return H.c(0,[ts$2,q$8]);}const y$10=wild$9.a[0];const ys$11=wild$9.a[1];const ds$13=H.t(()=>H.a(go$5,[H.t(()=>H.a2(H.B$$,ds$6,(ds$12)=>H.c(1,[y$10,ds$12]))),ys$11,q$8]));const us$17=H.t(()=>(()=>{const wild$14=H.e(ds$13);const us$15=wild$14.a[0];return us$15;})());return H.c(0,[H.c(1,[y$10,us$17]),H.c(1,[H.t(()=>H.a1(ds$6,H.c(1,[t$1,H.c(1,[y$10,us$17])]))),H.t(()=>(()=>{const wild$18=H.e(ds$13);const zs$20=wild$18.a[1];return zs$20;})())])]);};return H.a(go$5,[H.B$id,xs$3,r$4]);})());const zs$23=wild$21.a[1];return zs$23;};return H.c(1,[xs0$0,H.t(()=>(()=>{const perms$25=(ds$26,ds$27)=>{const wild$28=H.e(ds$26);if(wild$28.t===0){return H.n(0);}const t$29=wild$28.a[0];const ts$30=wild$28.a[1];return H.a(H.e(H.B$$fFoldableList).foldr,[H.t(()=>H.a2(interleave$24,t$29,ts$30)),H.t(()=>H.a2(perms$25,ts$30,H.c(1,[t$29,ds$27]))),H.t(()=>H.a1(H.B$permutations,ds$27))]);};return H.a2(perms$25,xs0$0,H.n(0));})())]);};
+  H.B$rat = (ds$0)=>ds$0;
+  H.B$realToFrac = (dReal$0,dFractional$1,a$2)=>H.a1(H.e(dFractional$1).fromRational,H.t(()=>H.a1(H.e(dReal$0).toRational,a$2)));
+  H.B$repeat = (x$0)=>{const l$1=H.t(()=>H.c(1,[x$0,l$1]));return l$1;};
+  H.B$replicate = (n$0,x$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,n$0,0))){return H.n(0);}return H.c(1,[x$1,H.t(()=>H.a2(H.B$replicate,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,n$0,1)),x$1))]);};
+  H.B$replicateM = (dApplicative$0,n$1,a$2)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,n$1,0))){return H.a1(H.e(dApplicative$0).pure,H.n(0));}return H.a(H.e(dApplicative$0).liftA2,[(ds$3,ds$4)=>H.c(1,[ds$3,ds$4]),a$2,H.t(()=>H.a(H.B$replicateM,[dApplicative$0,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,n$1,1)),a$2]))]);};
+  H.B$replicateM_ = (dMonad$0,n$1,a$2)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,n$1,0))){return H.a1(H.e(dMonad$0).return,H.n(0));}return H.a2(H.e(dMonad$0).$3e_$3e_,a$2,H.t(()=>H.a(H.B$replicateM_,[dMonad$0,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,n$1,1)),a$2])));};
+  H.B$reverse = H.t(()=>(()=>{const go$0=(p1_1,p1_2)=>{for(;;){const acc$2=p1_1,ds$3=p1_2;const wild$4=H.e(ds$3);if(wild$4.t===0){return acc$2;}const x$5=wild$4.a[0];const r$6=wild$4.a[1];const q7_1=H.c(1,[x$5,acc$2]),q7_2=r$6;p1_1=q7_1;p1_2=q7_2;continue;}};return H.a1(go$0,H.n(0));})());
+  H.B$rights = (l$0)=>{const ds$1=(p2_1)=>{for(;;){const ds$3=p2_1;const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const wild$7=H.e(ds$5);if(wild$7.t===1){const a$8=wild$7.a[0];return H.c(1,[a$8,H.t(()=>H.a1(ds$1,ds$6))]);}const q9_1=ds$6;p2_1=q9_1;continue;}};return H.a1(ds$1,l$0);};
+  H.B$scanl = (f$0,q$1,l$2)=>{return H.c(1,[q$1,H.t(()=>(()=>{const wild$3=H.e(l$2);if(wild$3.t===0){return H.n(0);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];return H.a(H.B$scanl,[f$0,H.t(()=>H.a2(f$0,q$1,x$4)),r$5]);})())]);};
+  H.B$scanl1 = (f$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const x$3=wild$2.a[0];const r$4=wild$2.a[1];return H.a(H.B$scanl,[f$0,x$3,r$4]);};
+  H.B$scanr = H.t(()=>(()=>{const dIP$0=null;return (f$1,q$2,ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){return H.c(1,[q$2,H.n(0)]);}const x$5=wild$4.a[0];const r$6=wild$4.a[1];const qs$7=H.t(()=>H.a(H.B$scanr,[f$1,q$2,r$6]));return H.c(1,[H.t(()=>H.a2(f$1,x$5,H.t(()=>H.a2(H.B$head,null,qs$7)))),qs$7]);};})());
+  H.B$scanr1 = H.t(()=>(()=>{const dIP$0=null;return (f$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}const x$4=wild$3.a[0];const ds$5=wild$3.a[1];const wild$6=H.e(ds$5);if(wild$6.t===0){return H.c(1,[x$4,H.n(0)]);}const qs$7=H.t(()=>H.a2(H.B$scanr1,f$1,ds$5));return H.c(1,[H.t(()=>H.a2(f$1,x$4,H.t(()=>H.a2(H.B$head,null,qs$7)))),qs$7]);};})());
+  H.B$sequenceA_ = H.t(()=>H.B$sequence_);
+  H.B$sequence_ = (dFoldable$0,dMonad$1)=>H.a2(H.e(dFoldable$0).foldr,H.t(()=>H.e(dMonad$1).$3e_$3e_),H.t(()=>H.a1(H.e(dMonad$1).return,H.n(0))));
+  H.B$showChar = (ds$0,ds$1)=>H.c(1,[ds$0,ds$1]);
+  H.B$showCommaSpace = (s$0)=>H.a2(H.B$$2b_$2b_,H.s(", "),s$0);
+  H.B$showList__ = (f$0,l$1,s$2)=>{const wild$3=H.e(l$1);if(wild$3.t===0){return H.a2(H.B$$2b_$2b_,H.s("[]"),s$2);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];return H.c(1,[91,H.t(()=>H.a2(f$0,x$4,H.t(()=>(()=>{const go$6=(ds$7)=>{const wild$8=H.e(ds$7);if(wild$8.t===0){return H.c(1,[93,s$2]);}const y$9=wild$8.a[0];const r$10=wild$8.a[1];return H.c(1,[44,H.t(()=>H.a2(f$0,y$9,H.t(()=>H.a1(go$6,r$10))))]);};return H.a1(go$6,r$5);})())))]);};
+  H.B$showNum = (neg$0,p$1,t$2,s$3)=>{if(H.e(H.a2(H.B$$26_$26_,neg$0,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,p$1,6))))){return H.c(1,[40,H.t(()=>H.a2(H.B$$2b_$2b_,t$2,H.c(1,[41,s$3])))]);}return H.a2(H.B$$2b_$2b_,t$2,s$3);};
+  H.B$showParen = (b$0,p$1)=>{if(H.e(b$0)){return H.a2(H.B$$,H.t(()=>H.a1(H.B$showChar,40)),H.t(()=>H.a2(H.B$$,p$1,H.t(()=>H.a1(H.B$showChar,41)))));}return p$1;};
+  H.B$showSpace = (s$0)=>H.c(1,[32,s$0]);
+  H.B$showString = H.t(()=>H.B$$2b_$2b_);
+  H.B$showTuple = (l$0,s$1)=>{return H.c(1,[40,H.t(()=>(()=>{const go$2=(ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){return H.c(1,[41,s$1]);}const x$5=wild$4.a[0];const ds$6=wild$4.a[1];const wild$7=H.e(ds$6);if(wild$7.t===0){return H.a1(x$5,H.c(1,[41,s$1]));}const eta$8=H.c(1,[44,H.t(()=>H.a1(go$2,ds$6))]);return H.a1(x$5,eta$8);};return H.a1(go$2,l$0);})())]);};
+  H.B$shows = (dShow$0)=>H.a1(H.e(dShow$0).showsPrec,0);
+  H.B$singleton = (x$0)=>H.c(1,[x$0,H.n(0)]);
+  H.B$snd = (ds$0)=>{const wild$1=H.e(ds$0);const b$3=wild$1.a[1];return b$3;};
+  H.B$sort = (dOrd$0)=>H.a1(H.B$sortBy,H.t(()=>H.e(dOrd$0).compare));
+  H.B$sortBy = (cmp$0)=>{const merge$12=H.t(()=>(()=>{const merge$1=(as$2,bs$3)=>{const wild$4=H.e(as$2);if(wild$4.t===0){return bs$3;}const a$5=wild$4.a[0];const r$6=wild$4.a[1];const wild$7=H.e(bs$3);if(wild$7.t===1){const b$8=wild$7.a[0];const s$9=wild$7.a[1];const wild$10=H.e(H.a2(cmp$0,a$5,b$8));if(wild$10.t===2){return H.c(1,[b$8,H.t(()=>H.a2(merge$1,as$2,s$9))]);}return H.c(1,[a$5,H.t(()=>H.a2(merge$1,r$6,wild$7))]);}const wild$11=H.e(bs$3);if(wild$11.t===0){return as$2;}return H.e(H.a1(H.B$patError,"rt/LynRt/Base.hs:(268,9)-(270,24)|function merge"));};return merge$1;})());const pairs$23=H.t(()=>(()=>{const pairs$13=(ds$14)=>{const fail$16=(ds$15)=>ds$14;const wild$17=H.e(ds$14);if(wild$17.t===1){const a$18=wild$17.a[0];const ds$19=wild$17.a[1];const wild$20=H.e(ds$19);if(wild$20.t===1){const b$21=wild$20.a[0];const r$22=wild$20.a[1];return H.c(1,[H.t(()=>H.a2(merge$12,a$18,b$21)),H.t(()=>H.a1(pairs$13,r$22))]);}return H.a1(fail$16,H.n(0));}return H.a1(fail$16,H.n(0));};return pairs$13;})());return H.a2(H.B$$,H.t(()=>(()=>{const mergeAll$24=(p25_1)=>{for(;;){const ds$26=p25_1;const wild$27=H.e(ds$26);if(wild$27.t===0){return H.n(0);}const x$28=wild$27.a[0];const ds$29=wild$27.a[1];const wild$30=H.e(ds$29);if(wild$30.t===0){return x$28;}const q31_1=H.t(()=>H.a1(pairs$23,ds$26));p25_1=q31_1;continue;}};return mergeAll$24;})()),H.t(()=>H.a1(H.B$map,H.t(()=>(()=>{const v$34=(ds$32,ds$33)=>H.c(1,[ds$32,ds$33]);return (v$35)=>H.a2(v$34,v$35,H.n(0));})()))));};
+  H.B$sortOn = (dOrd$0,f$1,l$2)=>{return H.a2(H.B$map,H.B$snd,H.t(()=>H.a2(H.B$sortBy,H.t(()=>H.a2(H.B$comparing,dOrd$0,H.B$fst)),H.t(()=>H.a2(H.B$map,(x$3)=>{const wild$4=H.e(H.a1(f$1,x$3));return H.c(0,[wild$4,x$3]);},l$2)))));};
+  H.B$span = (p$0,l$1)=>{const wild$2=H.e(l$1);if(wild$2.t===0){return H.c(0,[H.n(0),H.n(0)]);}const x$3=wild$2.a[0];const r$4=wild$2.a[1];if(H.e(H.a1(p$0,x$3))){const ds$5=H.t(()=>H.a2(H.B$span,p$0,r$4));return H.c(0,[H.c(1,[x$3,H.t(()=>(()=>{const wild$6=H.e(ds$5);const a$7=wild$6.a[0];return a$7;})())]),H.t(()=>(()=>{const wild$9=H.e(ds$5);const b$11=wild$9.a[1];return b$11;})())]);}return H.c(0,[H.n(0),l$1]);};
+  H.B$splitAt = (n$0,l$1)=>H.c(0,[H.t(()=>H.a2(H.B$take,n$0,l$1)),H.t(()=>H.a2(H.B$drop,n$0,l$1))]);
+  H.B$steps = (a$0,b$1,c$2)=>H.a2(H.B$map,H.J$toInt,H.t(()=>H.a(H.B$stepsI,[H.t(()=>H.a1(H.J$fromInt,a$0)),H.t(()=>H.a2(H.J$subInteger,H.t(()=>H.a1(H.J$fromInt,b$1)),H.t(()=>H.a1(H.J$fromInt,a$0)))),H.t(()=>H.a1(H.J$fromInt,c$2))])));
+  H.B$stepsD = (a$0,d$1,c$2)=>{const end$3=H.t(()=>H.a2(H.J$addD,c$2,H.t(()=>H.a2(H.J$divD,d$1,2))));const eta$4=0;const go$5=(n$6)=>{const x$7=H.t(()=>H.a2(H.J$addD,a$0,H.t(()=>H.a2(H.J$mulD,H.t(()=>H.a1(H.J$intD,n$6)),d$1))));if(H.e((H.e(H.a2(H.J$less,d$1,0))?H.a2(H.J$less,x$7,end$3):H.a2(H.J$less,end$3,x$7)))){return H.n(0);}return H.c(1,[x$7,H.t(()=>H.a1(go$5,H.t(()=>H.a2(H.J$addInteger,n$6,1))))]);};return H.a1(go$5,eta$4);};
+  H.B$stepsI = (a$0,d$1,c$2)=>{if(H.e(H.a2(H.J$less,d$1,0))){const down$3=(x$4)=>{if(H.e(H.a2(H.J$less,x$4,c$2))){return H.n(0);}return H.c(1,[x$4,H.t(()=>H.a1(down$3,H.t(()=>H.a2(H.J$addInteger,x$4,d$1))))]);};return H.a1(down$3,a$0);}const upw$5=(x$6)=>{if(H.e(H.a2(H.J$less,c$2,x$6))){return H.n(0);}return H.c(1,[x$6,H.t(()=>H.a1(upw$5,H.t(()=>H.a2(H.J$addInteger,x$6,d$1))))]);};return H.a1(upw$5,a$0);};
+  H.B$stripPrefix = (p0_1,p0_2,p0_3)=>{for(;;){const dEq$1=p0_1,ds$2=p0_2,b$3=p0_3;const fail$5=(ds$4)=>H.n(0);const wild$6=H.e(ds$2);if(wild$6.t===0){return H.c(1,[b$3]);}const x$7=wild$6.a[0];const a$8=wild$6.a[1];const wild$9=H.e(b$3);if(wild$9.t===1){const y$10=wild$9.a[0];const b$11=wild$9.a[1];if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,x$7,y$10))){const q12_1=dEq$1,q12_2=a$8,q12_3=b$11;p0_1=q12_1;p0_2=q12_2;p0_3=q12_3;continue;}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));}};
+  H.B$subsequences = (l$0)=>{return H.c(1,[H.n(0),H.t(()=>(()=>{const go$1=(ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}const x$4=wild$3.a[0];const r$5=wild$3.a[1];return H.c(1,[H.c(1,[x$4,H.n(0)]),H.t(()=>H.a(H.e(H.B$$fFoldableList).foldr,[(y$6,s$7)=>H.c(1,[y$6,H.c(1,[H.c(1,[x$4,y$6]),s$7])]),H.n(0),H.t(()=>H.a1(go$1,r$5))]))]);};return H.a1(go$1,l$0);})())]);};
+  H.B$subtract = (dNum$0,a$1,b$2)=>H.a2(H.e(dNum$0).$2d_,b$2,a$1);
+  H.B$swap = (ds$0)=>{const wild$1=H.e(ds$0);const a$2=wild$1.a[0];const b$3=wild$1.a[1];return H.c(0,[b$3,a$2]);};
+  H.B$tail = (dIP$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.a1(H.J$failJ,H.s("Prelude.tail: empty list"));}const r$4=wild$2.a[1];return r$4;};
+  H.B$tails = (l$0)=>{return H.c(1,[l$0,H.t(()=>(()=>{const wild$1=H.e(l$0);if(wild$1.t===0){return H.n(0);}const r$3=wild$1.a[1];return H.a1(H.B$tails,r$3);})())]);};
+  H.B$take = (n$0,l$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,n$0,0))){return H.n(0);}const wild$2=H.e(l$1);if(wild$2.t===0){return H.n(0);}const x$3=wild$2.a[0];const r$4=wild$2.a[1];return H.c(1,[x$3,H.t(()=>H.a2(H.B$take,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,n$0,1)),r$4))]);};
+  H.B$takeWhile = (p$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const x$3=wild$2.a[0];const r$4=wild$2.a[1];if(H.e(H.a1(p$0,x$3))){return H.c(1,[x$3,H.t(()=>H.a2(H.B$takeWhile,p$0,r$4))]);}return H.n(0);};
+  H.B$toLower = H.t(()=>H.J$lowerC);
+  H.B$toUpper = H.t(()=>H.J$upperC);
+  H.B$transpose = (p0_1)=>{for(;;){const ds$1=p0_1;const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const ds$3=wild$2.a[0];const r$4=wild$2.a[1];const wild$5=H.e(ds$3);if(wild$5.t===0){const q6_1=r$4;p0_1=q6_1;continue;}const x$7=wild$5.a[0];const xs$8=wild$5.a[1];return H.c(1,[H.c(1,[x$7,H.t(()=>(()=>{const ds$9=(p10_1)=>{for(;;){const ds$11=p10_1;const ds$12=H.e(ds$11);if(ds$12.t===0){return H.n(0);}const ds$13=ds$12.a[0];const ds$14=ds$12.a[1];const wild$15=H.e(ds$13);if(wild$15.t===1){const h$16=wild$15.a[0];return H.c(1,[h$16,H.t(()=>H.a1(ds$9,ds$14))]);}const q18_1=ds$14;p10_1=q18_1;continue;}};return H.a1(ds$9,r$4);})())]),H.t(()=>H.a1(H.B$transpose,H.c(1,[xs$8,H.t(()=>(()=>{const ds$19=(p20_1)=>{for(;;){const ds$21=p20_1;const ds$22=H.e(ds$21);if(ds$22.t===0){return H.n(0);}const ds$23=ds$22.a[0];const ds$24=ds$22.a[1];const wild$25=H.e(ds$23);if(wild$25.t===1){const t$27=wild$25.a[1];return H.c(1,[t$27,H.t(()=>H.a1(ds$19,ds$24))]);}const q28_1=ds$24;p20_1=q28_1;continue;}};return H.a1(ds$19,r$4);})())])))]);}};
+  H.B$traverse_ = H.t(()=>H.B$mapM_);
+  H.B$uncons = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return H.n(0);}const x$2=wild$1.a[0];const r$3=wild$1.a[1];return H.c(1,[H.c(0,[x$2,r$3])]);};
+  H.B$uncurry = (f$0,p$1)=>H.a2(f$0,H.t(()=>H.a1(H.B$fst,p$1)),H.t(()=>H.a1(H.B$snd,p$1)));
+  H.B$undefined = (dIP$0)=>H.a1(H.J$failJ,H.s("undefined"));
+  H.B$unfoldr = (f$0,b$1)=>{const wild$2=H.e(H.a1(f$0,b$1));if(wild$2.t===0){return H.n(0);}const ds$3=wild$2.a[0];const wild$4=H.e(ds$3);const a$5=wild$4.a[0];const c$6=wild$4.a[1];return H.c(1,[a$5,H.t(()=>H.a2(H.B$unfoldr,f$0,c$6))]);};
+  H.B$union = (dEq$0,a$1,b$2)=>H.a2(H.B$$2b_$2b_,a$1,H.t(()=>H.a(H.e(H.B$$fFoldableList).foldl,[H.t(()=>H.a1(H.B$flip,H.t(()=>H.a1(H.B$delete,dEq$0)))),H.t(()=>H.a2(H.B$nub,dEq$0,b$2)),a$1])));
+  H.B$unless = (dApplicative$0,c$1,a$2)=>{if(H.e(c$1)){return H.a1(H.e(dApplicative$0).pure,H.n(0));}return a$2;};
+  H.B$unlines = H.t(()=>H.a2(H.B$concatMap,H.B$$fFoldableList,H.t(()=>(()=>{const v$0=H.s("\n");return (v$1)=>H.a2(H.B$$2b_$2b_,v$1,v$0);})())));
+  H.B$unsafeChr = H.t(()=>H.J$chrC);
+  H.B$unsnoc = H.t(()=>(()=>{const dIP$0=null;const dIP$1=null;return (ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}return H.c(1,[H.c(0,[H.t(()=>H.a2(H.B$init,null,ds$2)),H.t(()=>H.a2(H.B$last,null,ds$2))])]);};})());
+  H.B$until = (p0_1,p0_2,p0_3)=>{for(;;){const p$1=p0_1,f$2=p0_2,x$3=p0_3;if(H.e(H.a1(p$1,x$3))){return x$3;}const q4_1=p$1,q4_2=f$2,q4_3=H.t(()=>H.a1(f$2,x$3));p0_1=q4_1;p0_2=q4_2;p0_3=q4_3;continue;}};
+  H.B$unwords = H.t(()=>H.a1(H.B$intercalate,H.s(" ")));
+  H.B$unzip = (l$0)=>H.c(0,[H.t(()=>H.a2(H.B$map,H.B$fst,l$0)),H.t(()=>H.a2(H.B$map,H.B$snd,l$0))]);
+  H.B$unzip3 = (l$0)=>{return H.c(0,[H.t(()=>(()=>{const ds$1=(ds$2)=>{const ds$3=H.e(ds$2);if(ds$3.t===0){return H.n(0);}const ds$4=ds$3.a[0];const ds$5=ds$3.a[1];const wild$6=H.e(ds$4);const a$7=wild$6.a[0];return H.c(1,[a$7,H.t(()=>H.a1(ds$1,ds$5))]);};return H.a1(ds$1,l$0);})()),H.t(()=>(()=>{const ds$10=(ds$11)=>{const ds$12=H.e(ds$11);if(ds$12.t===0){return H.n(0);}const ds$13=ds$12.a[0];const ds$14=ds$12.a[1];const wild$15=H.e(ds$13);const b$17=wild$15.a[1];return H.c(1,[b$17,H.t(()=>H.a1(ds$10,ds$14))]);};return H.a1(ds$10,l$0);})()),H.t(()=>(()=>{const ds$19=(ds$20)=>{const ds$21=H.e(ds$20);if(ds$21.t===0){return H.n(0);}const ds$22=ds$21.a[0];const ds$23=ds$21.a[1];const wild$24=H.e(ds$22);const c$27=wild$24.a[2];return H.c(1,[c$27,H.t(()=>H.a1(ds$19,ds$23))]);};return H.a1(ds$19,l$0);})())]);};
+  H.B$up = (a$0,b$1)=>{if(H.e(H.a2(H.J$less,b$1,a$0))){return H.n(0);}return H.c(1,[a$0,H.t(()=>(H.e(H.a2(H.J$same,a$0,b$1))?H.n(0):H.a2(H.B$up,H.t(()=>H.a2(H.J$addInt,a$0,1)),b$1)))]);};
+  H.B$upD = (a$0,b$1)=>{const eta$2=0;const go$3=(n$4)=>{const x$5=H.t(()=>H.a2(H.J$addD,a$0,H.t(()=>H.a1(H.J$intD,n$4))));if(H.e(H.a2(H.J$less,b$1,x$5))){return H.n(0);}return H.c(1,[x$5,H.t(()=>H.a1(go$3,H.t(()=>H.a2(H.J$addInteger,n$4,1))))]);};return H.a1(go$3,eta$2);};
+  H.B$upI = (a$0)=>H.c(1,[a$0,H.t(()=>H.a1(H.B$upI,H.t(()=>H.a2(H.J$addInteger,a$0,1))))]);
+  H.B$upToI = (a$0,b$1)=>{if(H.e(H.a2(H.J$less,b$1,a$0))){return H.n(0);}return H.c(1,[a$0,H.t(()=>H.a2(H.B$upToI,H.t(()=>H.a2(H.J$addInteger,a$0,1)),b$1))]);};
+  H.B$void = (dFunctor$0)=>H.a1(H.e(dFunctor$0).fmap,H.t(()=>H.a1(H.B$const,H.n(0))));
+  H.B$when = (dApplicative$0,c$1,a$2)=>{if(H.e(c$1)){return a$2;}return H.a1(H.e(dApplicative$0).pure,H.n(0));};
+  H.B$words = (s$0)=>{const ds$1=H.t(()=>H.a2(H.B$dropWhile,H.B$isSpace,s$0));const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const ds$3=H.t(()=>H.a2(H.B$break,H.B$isSpace,ds$1));return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(ds$3);const w$5=wild$4.a[0];return w$5;})()),H.t(()=>H.a1(H.B$words,H.t(()=>(()=>{const wild$7=H.e(ds$3);const r$9=wild$7.a[1];return r$9;})())))]);};
+  H.B$zip = (ds$0,ds$1)=>{const fail$3=(ds$2)=>H.n(0);const wild$4=H.e(ds$0);if(wild$4.t===1){const a$5=wild$4.a[0];const r$6=wild$4.a[1];const wild$7=H.e(ds$1);if(wild$7.t===1){const b$8=wild$7.a[0];const s$9=wild$7.a[1];return H.c(1,[H.c(0,[a$5,b$8]),H.t(()=>H.a2(H.B$zip,r$6,s$9))]);}return H.a1(fail$3,H.n(0));}return H.a1(fail$3,H.n(0));};
+  H.B$zip3 = (ds$0,ds$1,ds$2)=>{const fail$4=(ds$3)=>H.n(0);const wild$5=H.e(ds$0);if(wild$5.t===1){const a$6=wild$5.a[0];const r$7=wild$5.a[1];const wild$8=H.e(ds$1);if(wild$8.t===1){const b$9=wild$8.a[0];const s$10=wild$8.a[1];const wild$11=H.e(ds$2);if(wild$11.t===1){const c$12=wild$11.a[0];const t$13=wild$11.a[1];return H.c(1,[H.c(0,[a$6,b$9,c$12]),H.t(()=>H.a(H.B$zip3,[r$7,s$10,t$13]))]);}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));};
+  H.B$zipWith = (f$0,ds$1,ds$2)=>{const fail$4=(ds$3)=>H.n(0);const wild$5=H.e(ds$1);if(wild$5.t===1){const a$6=wild$5.a[0];const r$7=wild$5.a[1];const wild$8=H.e(ds$2);if(wild$8.t===1){const b$9=wild$8.a[0];const s$10=wild$8.a[1];return H.c(1,[H.t(()=>H.a2(f$0,a$6,b$9)),H.t(()=>H.a(H.B$zipWith,[f$0,r$7,s$10]))]);}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));};
+  H.B$zipWith3 = (f$0,ds$1,ds$2,ds$3)=>{const fail$5=(ds$4)=>H.n(0);const wild$6=H.e(ds$1);if(wild$6.t===1){const a$7=wild$6.a[0];const r$8=wild$6.a[1];const wild$9=H.e(ds$2);if(wild$9.t===1){const b$10=wild$9.a[0];const s$11=wild$9.a[1];const wild$12=H.e(ds$3);if(wild$12.t===1){const c$13=wild$12.a[0];const t$14=wild$12.a[1];return H.c(1,[H.t(()=>H.a(f$0,[a$7,b$10,c$13])),H.t(()=>H.a(H.B$zipWith3,[f$0,r$8,s$11,t$14]))]);}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));};
+  H.B$zipWithM = (dApplicative$0,f$1,a$2,b$3)=>H.a2(H.e(H.B$$fTraversableList).sequenceA,dApplicative$0,H.t(()=>H.a(H.B$zipWith,[f$1,a$2,b$3])));
+  H.B$zipWithM_ = (dMonad$0,f$1,a$2,b$3)=>H.a(H.B$sequence_,[H.B$$fFoldableList,dMonad$0,H.t(()=>H.a(H.B$zipWith,[f$1,a$2,b$3]))]);
+  H.L$$dmfromWire = (dWire$0,dGeneric$1,dGWire$2,j$3)=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,H.t(()=>H.e(dGeneric$1).to),H.t(()=>H.a1(H.e(dGWire$2).gFrom,j$3))]);
+  H.L$$dmfromWires = (dWire$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===5){const xs$3=wild$2.a[0];return H.a(H.e(H.B$$fTraversableList).traverse,[H.B$$fApplicativeEither,H.t(()=>H.e(dWire$0).fromWire),xs$3]);}return H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"a list is needed, not ",H.t(()=>H.a1(H.L$what,ds$1))))]);};
+  H.L$$dmhasNull = (dWire$0,ds$1)=>false;
+  H.L$$dmlistToHtml = (dToHtml$0)=>H.a2(H.B$$,(ds$1)=>H.c(3,[ds$1]),H.t(()=>H.a1(H.B$map,H.t(()=>H.e(dToHtml$0).toHtml))));
+  H.L$$dmtoWire = (dWire$0,dGeneric$1,dGWire$2)=>H.a2(H.B$$,H.t(()=>H.e(dGWire$2).gTo),H.t(()=>H.e(dGeneric$1).from));
+  H.L$$dmtoWires = (dWire$0)=>H.a2(H.B$$,(ds$1)=>H.c(5,[ds$1]),H.t(()=>H.a1(H.B$map,H.t(()=>H.e(dWire$0).toWire))));
+  H.L$$fApplicativeHandler = H.t(()=>({$p1Applicative:H.L$$fFunctorHandler,pure:H.L$LynHtml$$cpure$1,$3c_$2a_$3e_:H.L$LynHtml$$c$3c_$2a_$3e_$1,liftA2:H.L$LynHtml$$cliftA2$1,$2a_$3e_:H.L$LynHtml$$c$2a_$3e_$1,$3c_$2a_:H.L$LynHtml$$c$3c_$2a_$1}));
+  H.L$$fApplicativeServer = H.t(()=>({$p1Applicative:H.L$$fFunctorServer,pure:H.L$LynHtml$$cpure,$3c_$2a_$3e_:H.L$LynHtml$$c$3c_$2a_$3e_,liftA2:H.L$LynHtml$$cliftA2,$2a_$3e_:H.L$LynHtml$$c$2a_$3e_,$3c_$2a_:H.L$LynHtml$$c$3c_$2a_}));
+  H.L$$fAsksIO = H.t(()=>({$p1Asks:H.B$$fMonadIO,asks:H.L$LynServer$$casks}));
+  H.L$$fAsksServer = H.t(()=>({$p1Asks:H.L$$fMonadServer,asks:H.B$id}));
+  H.L$$fEqJson = H.t(()=>({$3d_$3d_:H.L$LynJson$$c$3d_$3d_,$2f_$3d_:H.L$LynJson$$c$2f_$3d_}));
+  H.L$$fFunctorHandler = H.t(()=>({fmap:H.L$LynHtml$$cfmap$1,$3c_$:H.L$LynHtml$$c$3c_$$1}));
+  H.L$$fFunctorServer = H.t(()=>({fmap:H.L$LynHtml$$cfmap,$3c_$:H.L$LynHtml$$c$3c_$}));
+  H.L$$fGCon$3a_$2b_$3a_ = (dGCon$0,dGCon$1)=>({nameOf:H.t(()=>H.a2(H.L$LynWire$$cnameOf,dGCon$0,dGCon$1)),conRec:H.t(()=>H.a2(H.L$LynWire$$cconRec,dGCon$0,dGCon$1)),conNames:H.t(()=>H.a2(H.L$LynWire$$cconNames,dGCon$0,dGCon$1)),conBuild:H.t(()=>H.a2(H.L$LynWire$$cconBuild,dGCon$0,dGCon$1))});
+  H.L$$fGConM1 = (dConstructor$0,dGProd$1)=>({nameOf:H.t(()=>H.a2(H.L$LynWire$$cnameOf$1,dConstructor$0,dGProd$1)),conRec:H.t(()=>H.a2(H.L$LynWire$$cconRec$1,dConstructor$0,dGProd$1)),conNames:H.t(()=>H.a2(H.L$LynWire$$cconNames$1,dConstructor$0,dGProd$1)),conBuild:H.t(()=>H.a2(H.L$LynWire$$cconBuild$1,dConstructor$0,dGProd$1))});
+  H.L$$fGProd$3a_$2a_$3a_ = (dGProd$0,dGProd$1)=>({prodTo:H.t(()=>H.a2(H.L$LynWire$$cprodTo$1,dGProd$0,dGProd$1)),prodFrom:H.t(()=>H.a2(H.L$LynWire$$cprodFrom$1,dGProd$0,dGProd$1)),prodSize:H.t(()=>H.a2(H.L$LynWire$$cprodSize$2,dGProd$0,dGProd$1))});
+  H.L$$fGProdM1 = (dSelector$0,dWire$1)=>({prodTo:H.t(()=>H.a2(H.L$LynWire$$cprodTo$2,dSelector$0,dWire$1)),prodFrom:H.t(()=>H.a2(H.L$LynWire$$cprodFrom$2,dSelector$0,dWire$1)),prodSize:H.t(()=>H.a2(H.L$LynWire$$cprodSize$1,dSelector$0,dWire$1))});
+  H.L$$fGProdU1 = H.t(()=>({prodTo:H.L$LynWire$$cprodTo,prodFrom:H.L$LynWire$$cprodFrom,prodSize:H.L$LynWire$$cprodSize}));
+  H.L$$fGWireM1 = (dGCon$0)=>({gTo:H.t(()=>H.a1(H.L$LynWire$$cgTo,dGCon$0)),gFrom:H.t(()=>H.a1(H.L$LynWire$$cgFrom,dGCon$0))});
+  H.L$$fIsStringHtml = H.t(()=>H.L$LynHtml$$cfromString);
+  H.L$$fMonadFailServer = H.t(()=>({$p1MonadFail:H.L$$fMonadServer,fail:H.L$LynHtml$$cfail}));
+  H.L$$fMonadHandler = H.t(()=>({$p1Monad:H.L$$fApplicativeHandler,$3e_$3e_$3d_:H.L$LynHtml$$c$3e_$3e_$3d_,$3e_$3e_:H.L$LynHtml$$c$3e_$3e_,return:H.L$LynHtml$$creturn}));
+  H.L$$fMonadIOServer = H.t(()=>({$p1MonadIO:H.L$$fMonadServer,liftIO:H.L$LynHtml$$cliftIO}));
+  H.L$$fMonadServer = H.t(()=>({$p1Monad:H.L$$fApplicativeServer,$3e_$3e_$3d_:H.L$LynHtml$$c$3e_$3e_$3d_$1,$3e_$3e_:H.L$LynHtml$$c$3e_$3e_$1,return:H.L$LynHtml$$creturn$1}));
+  H.L$$fMonoidHtml = H.t(()=>({$p1Monoid:H.L$$fSemigroupHtml,mempty:H.n(0),mappend:H.L$LynHtml$$cmappend,mconcat:H.L$LynHtml$$cmconcat}));
+  H.L$$fSemigroupHtml = H.t(()=>({$3c_$3e_:H.L$LynHtml$$c$3c_$3e_,sconcat:H.L$LynHtml$$csconcat,stimes:H.L$LynHtml$$cstimes}));
+  H.L$$fShowJson = H.t(()=>({showsPrec:H.L$LynJson$$cshowsPrec,show:H.L$LynJson$$cshow,showList:H.L$LynJson$$cshowList}));
+  H.L$$fToAttrAttrValue = H.t(()=>H.B$id);
+  H.L$$fToAttrBool = H.t(()=>H.L$LynHtml$$ctoAttr$1);
+  H.L$$fToAttrDouble = H.t(()=>H.L$LynHtml$$ctoAttr$7);
+  H.L$$fToAttrInt = H.t(()=>H.L$LynHtml$$ctoAttr$2);
+  H.L$$fToAttrInt64 = H.t(()=>H.L$LynHtml$$ctoAttr$3);
+  H.L$$fToAttrInteger = H.t(()=>H.L$LynHtml$$ctoAttr$4);
+  H.L$$fToAttrList = H.t(()=>H.L$LynHtml$$ctoAttr$5);
+  H.L$$fToAttrMaybe = H.t(()=>H.L$LynHtml$$ctoAttr$6);
+  H.L$$fToAttrText = H.t(()=>H.L$LynHtml$$ctoAttr);
+  H.L$$fToHandlerFUN = H.t(()=>H.L$LynServer$$ctoHandler$1);
+  H.L$$fToHandlerHandler = H.t(()=>H.L$LynServer$$ctoHandler);
+  H.L$$fToHtmlChar = H.t(()=>({toHtml:H.L$LynHtml$$ctoHtml$1,listToHtml:H.L$LynHtml$$clistToHtml}));
+  H.L$$fToHtmlDouble = H.t(()=>({toHtml:H.L$LynHtml$$ctoHtml$7,listToHtml:H.L$LynHtml$$clistToHtml$9}));
+  H.L$$fToHtmlHtml = H.t(()=>({toHtml:H.B$id,listToHtml:H.L$LynHtml$$clistToHtml$8}));
+  H.L$$fToHtmlInt = H.t(()=>({toHtml:H.L$LynHtml$$ctoHtml$2,listToHtml:H.L$LynHtml$$clistToHtml$6}));
+  H.L$$fToHtmlInt64 = H.t(()=>({toHtml:H.L$LynHtml$$ctoHtml$3,listToHtml:H.L$LynHtml$$clistToHtml$5}));
+  H.L$$fToHtmlInteger = H.t(()=>({toHtml:H.L$LynHtml$$ctoHtml$4,listToHtml:H.L$LynHtml$$clistToHtml$4}));
+  H.L$$fToHtmlList = (dToHtml$0)=>({toHtml:H.t(()=>H.e(dToHtml$0).listToHtml),listToHtml:H.t(()=>H.a1(H.L$LynHtml$$clistToHtml$2,dToHtml$0))});
+  H.L$$fToHtmlMaybe = (dToHtml$0)=>({toHtml:H.t(()=>H.a1(H.L$LynHtml$$ctoHtml$6,dToHtml$0)),listToHtml:H.t(()=>H.a1(H.L$LynHtml$$clistToHtml$1,dToHtml$0))});
+  H.L$$fToHtmlText = H.t(()=>({toHtml:H.L$LynHtml$$ctoHtml,listToHtml:H.L$LynHtml$$clistToHtml$7}));
+  H.L$$fToHtmlUnit = H.t(()=>({toHtml:H.L$LynHtml$$ctoHtml$5,listToHtml:H.L$LynHtml$$clistToHtml$3}));
+  H.L$$fWireBool = H.t(()=>({toWire:H.L$LynWire$$ctoWire,fromWire:H.L$LynWire$$cfromWire$12,toWires:H.L$LynWire$$ctoWires$13,fromWires:H.L$LynWire$$cfromWires$13,hasNull:H.L$LynWire$$chasNull$13}));
+  H.L$$fWireChar = H.t(()=>({toWire:H.L$LynWire$$ctoWire$2,fromWire:H.L$LynWire$$cfromWire$10,toWires:H.L$LynWire$$ctoWires,fromWires:H.L$LynWire$$cfromWires$12,hasNull:H.L$LynWire$$chasNull$12}));
+  H.L$$fWireDouble = H.t(()=>({toWire:H.L$LynWire$$ctoWire$12,fromWire:H.L$LynWire$$cfromWire$13,toWires:H.L$LynWire$$ctoWires$14,fromWires:H.L$LynWire$$cfromWires$14,hasNull:H.L$LynWire$$chasNull$14}));
+  H.L$$fWireEither = (dWire$0,dWire$1)=>({toWire:H.t(()=>H.a2(H.L$LynWire$$ctoWire$11,dWire$0,dWire$1)),fromWire:H.t(()=>H.a2(H.L$LynWire$$cfromWire$9,dWire$0,dWire$1)),toWires:H.t(()=>H.a2(H.L$LynWire$$ctoWires$11,dWire$0,dWire$1)),fromWires:H.t(()=>H.a2(H.L$LynWire$$cfromWires$10,dWire$0,dWire$1)),hasNull:H.t(()=>H.a2(H.L$LynWire$$chasNull$10,dWire$0,dWire$1))});
+  H.L$$fWireInt = H.t(()=>({toWire:H.L$LynWire$$ctoWire$14,fromWire:H.L$LynWire$$cfromWire$14,toWires:H.L$LynWire$$ctoWires$16,fromWires:H.L$LynWire$$cfromWires$16,hasNull:H.L$LynWire$$chasNull$16}));
+  H.L$$fWireInt64 = H.t(()=>({toWire:H.L$LynWire$$ctoWire$13,fromWire:H.L$LynWire$$cfromWire$15,toWires:H.L$LynWire$$ctoWires$17,fromWires:H.L$LynWire$$cfromWires$17,hasNull:H.L$LynWire$$chasNull$17}));
+  H.L$$fWireInteger = H.t(()=>({toWire:H.L$safeInt,fromWire:H.L$wholeNumber,toWires:H.L$LynWire$$ctoWires$15,fromWires:H.L$LynWire$$cfromWires$15,hasNull:H.L$LynWire$$chasNull$15}));
+  H.L$$fWireJson = H.t(()=>({toWire:H.B$id,fromWire:H.L$LynWire$$cfromWire$1,toWires:H.L$LynWire$$ctoWires$5,fromWires:H.L$LynWire$$cfromWires$4,hasNull:H.L$LynWire$$chasNull$1}));
+  H.L$$fWireList = (dWire$0)=>({toWire:H.t(()=>H.e(dWire$0).toWires),fromWire:H.t(()=>H.e(dWire$0).fromWires),toWires:H.t(()=>H.a1(H.L$LynWire$$ctoWires$3,dWire$0)),fromWires:H.t(()=>H.a1(H.L$LynWire$$cfromWires$2,dWire$0)),hasNull:H.t(()=>H.a1(H.L$LynWire$$chasNull$4,dWire$0))});
+  H.L$$fWireMap = (dOrd$0,dWire$1,dWire$2)=>({toWire:H.t(()=>H.a(H.L$LynWire$$ctoWire$9,[dOrd$0,dWire$1,dWire$2])),fromWire:H.t(()=>H.a(H.L$LynWire$$cfromWire$8,[dOrd$0,dWire$1,dWire$2])),toWires:H.t(()=>H.a(H.L$LynWire$$ctoWires$10,[dOrd$0,dWire$1,dWire$2])),fromWires:H.t(()=>H.a(H.L$LynWire$$cfromWires$9,[dOrd$0,dWire$1,dWire$2])),hasNull:H.t(()=>H.a(H.L$LynWire$$chasNull$9,[dOrd$0,dWire$1,dWire$2]))});
+  H.L$$fWireMaybe = (dWire$0)=>({toWire:H.t(()=>H.a1(H.L$LynWire$$ctoWire$5,dWire$0)),fromWire:H.t(()=>H.a1(H.L$LynWire$$cfromWire$2,dWire$0)),toWires:H.t(()=>H.a1(H.L$LynWire$$ctoWires$1,dWire$0)),fromWires:H.t(()=>H.a1(H.L$LynWire$$cfromWires,dWire$0)),hasNull:H.t(()=>H.a1(H.L$LynWire$$chasNull$2,dWire$0))});
+  H.L$$fWireNonEmpty = (dWire$0)=>({toWire:H.t(()=>H.a1(H.L$LynWire$$ctoWire$4,dWire$0)),fromWire:H.t(()=>H.a1(H.L$LynWire$$cfromWire$3,dWire$0)),toWires:H.t(()=>H.a1(H.L$LynWire$$ctoWires$2,dWire$0)),fromWires:H.t(()=>H.a1(H.L$LynWire$$cfromWires$1,dWire$0)),hasNull:H.t(()=>H.a1(H.L$LynWire$$chasNull$3,dWire$0))});
+  H.L$$fWireSet = (dOrd$0,dWire$1)=>({toWire:H.t(()=>H.a2(H.L$LynWire$$ctoWire$10,dOrd$0,dWire$1)),fromWire:H.t(()=>H.a2(H.L$LynWire$$cfromWire$4,dOrd$0,dWire$1)),toWires:H.t(()=>H.a2(H.L$LynWire$$ctoWires$4,dOrd$0,dWire$1)),fromWires:H.t(()=>H.a2(H.L$LynWire$$cfromWires$3,dOrd$0,dWire$1)),hasNull:H.t(()=>H.a2(H.L$LynWire$$chasNull$5,dOrd$0,dWire$1))});
+  H.L$$fWireText = H.t(()=>({toWire:H.L$LynWire$$ctoWire$1,fromWire:H.L$LynWire$$cfromWire$11,toWires:H.L$LynWire$$ctoWires$12,fromWires:H.L$LynWire$$cfromWires$11,hasNull:H.L$LynWire$$chasNull$11}));
+  H.L$$fWireTuple2 = (dWire$0,dWire$1)=>({toWire:H.t(()=>H.a2(H.L$LynWire$$ctoWire$6,dWire$0,dWire$1)),fromWire:H.t(()=>H.a2(H.L$LynWire$$cfromWire$7,dWire$0,dWire$1)),toWires:H.t(()=>H.a2(H.L$LynWire$$ctoWires$9,dWire$0,dWire$1)),fromWires:H.t(()=>H.a2(H.L$LynWire$$cfromWires$8,dWire$0,dWire$1)),hasNull:H.t(()=>H.a2(H.L$LynWire$$chasNull$8,dWire$0,dWire$1))});
+  H.L$$fWireTuple3 = (dWire$0,dWire$1,dWire$2)=>({toWire:H.t(()=>H.a(H.L$LynWire$$ctoWire$7,[dWire$0,dWire$1,dWire$2])),fromWire:H.t(()=>H.a(H.L$LynWire$$cfromWire$6,[dWire$0,dWire$1,dWire$2])),toWires:H.t(()=>H.a(H.L$LynWire$$ctoWires$8,[dWire$0,dWire$1,dWire$2])),fromWires:H.t(()=>H.a(H.L$LynWire$$cfromWires$7,[dWire$0,dWire$1,dWire$2])),hasNull:H.t(()=>H.a(H.L$LynWire$$chasNull$7,[dWire$0,dWire$1,dWire$2]))});
+  H.L$$fWireTuple4 = (dWire$0,dWire$1,dWire$2,dWire$3)=>({toWire:H.t(()=>H.a(H.L$LynWire$$ctoWire$8,[dWire$0,dWire$1,dWire$2,dWire$3])),fromWire:H.t(()=>H.a(H.L$LynWire$$cfromWire$5,[dWire$0,dWire$1,dWire$2,dWire$3])),toWires:H.t(()=>H.a(H.L$LynWire$$ctoWires$7,[dWire$0,dWire$1,dWire$2,dWire$3])),fromWires:H.t(()=>H.a(H.L$LynWire$$cfromWires$6,[dWire$0,dWire$1,dWire$2,dWire$3])),hasNull:H.t(()=>H.a(H.L$LynWire$$chasNull$6,[dWire$0,dWire$1,dWire$2,dWire$3]))});
+  H.L$$fWireUnit = H.t(()=>({toWire:H.L$LynWire$$ctoWire$3,fromWire:H.L$LynWire$$cfromWire,toWires:H.L$LynWire$$ctoWires$6,fromWires:H.L$LynWire$$cfromWires$5,hasNull:H.L$LynWire$$chasNull}));
+  H.L$LynHtml$$c$2a_$3e_ = (eta$0,eta1$1)=>H.a2(H.e(H.L$$fApplicativeServer).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.L$$fApplicativeServer).$p1Applicative).$3c_$,H.B$id,eta$0)),eta1$1);
+  H.L$LynHtml$$c$2a_$3e_$1 = H.t(()=>H.e(H.B$$fApplicativeIO).$2a_$3e_);
+  H.L$LynHtml$$c$3c_$ = (eta$0)=>H.a1(H.e(H.L$$fFunctorServer).fmap,(ds$1)=>eta$0);
+  H.L$LynHtml$$c$3c_$$1 = H.t(()=>H.e(H.B$$fFunctorIO).$3c_$);
+  H.L$LynHtml$$c$3c_$2a_ = H.t(()=>H.a1(H.e(H.L$$fApplicativeServer).liftA2,H.B$const));
+  H.L$LynHtml$$c$3c_$2a_$1 = H.t(()=>H.e(H.B$$fApplicativeIO).$3c_$2a_);
+  H.L$LynHtml$$c$3c_$2a_$3e_ = (ds$0,ds$1,e$2)=>H.a2(H.e(H.B$$fApplicativeIO).$3c_$2a_$3e_,H.t(()=>H.a1(ds$0,e$2)),H.t(()=>H.a1(ds$1,e$2)));
+  H.L$LynHtml$$c$3c_$2a_$3e_$1 = H.t(()=>H.e(H.B$$fApplicativeIO).$3c_$2a_$3e_);
+  H.L$LynHtml$$c$3c_$3e_ = (ds$0,b$1)=>{const wild$2=H.e(ds$0);if(wild$2.t===0){return b$1;}const wild$3=H.e(b$1);if(wild$3.t===0){return ds$0;}const wild$4=H.e(ds$0);if(wild$4.t===3){const a$5=wild$4.a[0];const wild$6=H.e(b$1);if(wild$6.t===3){const b$7=wild$6.a[0];return H.c(3,[H.t(()=>H.a2(H.B$$2b_$2b_,a$5,b$7))]);}return H.c(3,[H.t(()=>H.a2(H.B$$2b_$2b_,a$5,H.c(1,[b$1,H.n(0)])))]);}const wild$8=H.e(b$1);if(wild$8.t===3){const b$9=wild$8.a[0];return H.c(3,[H.c(1,[ds$0,b$9])]);}return H.c(3,[H.c(1,[ds$0,H.c(1,[b$1,H.n(0)])])]);};
+  H.L$LynHtml$$c$3e_$3e_ = H.t(()=>H.e(H.B$$fMonadIO).$3e_$3e_);
+  H.L$LynHtml$$c$3e_$3e_$1 = (m1$0,k$1)=>H.a2(H.e(H.L$$fMonadServer).$3e_$3e_$3d_,m1$0,(ds$2)=>k$1);
+  H.L$LynHtml$$c$3e_$3e_$3d_ = H.t(()=>H.e(H.B$$fMonadIO).$3e_$3e_$3d_);
+  H.L$LynHtml$$c$3e_$3e_$3d_$1 = (ds$0,k$1,e$2)=>H.a2(H.e(H.B$$fMonadIO).$3e_$3e_$3d_,H.t(()=>H.a1(ds$0,e$2)),(x$3)=>H.a2(H.L$runServer,H.t(()=>H.a1(k$1,x$3)),e$2));
+  H.L$LynHtml$$cfail = H.t(()=>H.a2(H.B$$,H.t(()=>H.e(H.L$$fMonadIOServer).liftIO),H.t(()=>H.a2(H.B$$,H.B$ioError,H.B$userError))));
+  H.L$LynHtml$$cfmap = (f$0,ds$1)=>H.a2(H.B$$,H.t(()=>H.a1(H.e(H.B$$fFunctorIO).fmap,f$0)),ds$1);
+  H.L$LynHtml$$cfmap$1 = H.t(()=>H.e(H.B$$fFunctorIO).fmap);
+  H.L$LynHtml$$cfromString = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(1,[H.e(ds$0)]),H.T$pack));
+  H.L$LynHtml$$cliftA2 = (eta$0,eta1$1)=>H.a1(H.e(H.L$$fApplicativeServer).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.e(H.L$$fApplicativeServer).$p1Applicative).fmap,eta$0,eta1$1)));
+  H.L$LynHtml$$cliftA2$1 = H.t(()=>H.e(H.B$$fApplicativeIO).liftA2);
+  H.L$LynHtml$$cliftIO = (a$0)=>H.a1(H.B$const,a$0);
+  H.L$LynHtml$$clistToHtml = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(1,[H.e(ds$0)]),H.T$pack));
+  H.L$LynHtml$$clistToHtml$1 = (dToHtml$0)=>H.a1(H.L$$dmlistToHtml,H.t(()=>H.a1(H.L$$fToHtmlMaybe,dToHtml$0)));
+  H.L$LynHtml$$clistToHtml$2 = (dToHtml$0)=>H.a1(H.L$$dmlistToHtml,H.t(()=>H.a1(H.L$$fToHtmlList,dToHtml$0)));
+  H.L$LynHtml$$clistToHtml$3 = H.t(()=>H.a1(H.L$$dmlistToHtml,H.L$$fToHtmlUnit));
+  H.L$LynHtml$$clistToHtml$4 = H.t(()=>H.a1(H.L$$dmlistToHtml,H.L$$fToHtmlInteger));
+  H.L$LynHtml$$clistToHtml$5 = H.t(()=>H.a1(H.L$$dmlistToHtml,H.L$$fToHtmlInt64));
+  H.L$LynHtml$$clistToHtml$6 = H.t(()=>H.a1(H.L$$dmlistToHtml,H.L$$fToHtmlInt));
+  H.L$LynHtml$$clistToHtml$7 = H.t(()=>H.a1(H.L$$dmlistToHtml,H.L$$fToHtmlText));
+  H.L$LynHtml$$clistToHtml$8 = H.t(()=>H.a1(H.L$$dmlistToHtml,H.L$$fToHtmlHtml));
+  H.L$LynHtml$$clistToHtml$9 = H.t(()=>H.a1(H.L$$dmlistToHtml,H.L$$fToHtmlDouble));
+  H.L$LynHtml$$cmappend = H.t(()=>H.e(H.e(H.L$$fMonoidHtml).$p1Monoid).$3c_$3e_);
+  H.L$LynHtml$$cmconcat = (ds$0)=>H.c(3,[ds$0]);
+  H.L$LynHtml$$cpure = (a$0,ds$1)=>H.a1(H.e(H.B$$fApplicativeIO).pure,a$0);
+  H.L$LynHtml$$cpure$1 = H.t(()=>H.e(H.B$$fApplicativeIO).pure);
+  H.L$LynHtml$$creturn = H.t(()=>H.e(H.B$$fMonadIO).return);
+  H.L$LynHtml$$creturn$1 = H.t(()=>H.e(H.e(H.L$$fMonadServer).$p1Monad).pure);
+  H.L$LynHtml$$csconcat = (ds$0)=>{const wild$1=H.e(ds$0);const a1$2=wild$1.a[0];const as$3=wild$1.a[1];const go1$4=(b$5,ds1$6)=>{const wild1$7=H.e(ds1$6);if(wild1$7.t===0){return b$5;}const c$8=wild1$7.a[0];const cs$9=wild1$7.a[1];return H.a2(H.e(H.L$$fSemigroupHtml).$3c_$3e_,b$5,H.t(()=>H.a2(go1$4,c$8,cs$9)));};return H.a2(go1$4,a1$2,as$3);};
+  H.L$LynHtml$$cstimes = (dIntegral$0,eta$1,eta1$2)=>{const dReal$3=H.t(()=>H.e(dIntegral$0).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$3).$p2Real).$3c_$3d_,eta$1,H.t(()=>H.a1(H.e(H.e(dReal$3).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$4=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum$5=H.t(()=>H.e(dReal1$4).$p1Real);const dEq$6=H.t(()=>H.e(dReal1$4).$p2Real);const dEq1$7=H.t(()=>H.e(dEq$6).$p1Ord);const f$8=(p9_1,p9_2)=>{for(;;){const x$10=p9_1,y$11=p9_2;if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$5).fromInteger,0))))){const q12_1=H.t(()=>H.a2(H.e(H.L$$fSemigroupHtml).$3c_$3e_,x$10,x$10)),q12_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2))));p9_1=q12_1;p9_2=q12_2;continue;}if(H.e(H.a2(H.e(dEq1$7).$3d_$3d_,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,1))))){return x$10;}const dReal2$13=H.t(()=>H.e(dIntegral$0).$p1Integral);const dNum1$14=H.t(()=>H.e(dReal2$13).$p1Real);const dEq2$15=H.t(()=>H.e(dReal2$13).$p2Real);const dEq3$16=H.t(()=>H.e(dEq2$15).$p1Ord);const g$17=(p18_1,p18_2,p18_3)=>{for(;;){const x1$19=p18_1,y1$20=p18_2,z$21=p18_3;if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$0).rem,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$14).fromInteger,0))))){const q22_1=H.t(()=>H.a2(H.e(H.L$$fSemigroupHtml).$3c_$3e_,x1$19,x1$19)),q22_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q22_3=z$21;p18_1=q22_1;p18_2=q22_2;p18_3=q22_3;continue;}if(H.e(H.a2(H.e(dEq3$16).$3d_$3d_,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,1))))){return H.a2(H.e(H.L$$fSemigroupHtml).$3c_$3e_,x1$19,z$21);}const q23_1=H.t(()=>H.a2(H.e(H.L$$fSemigroupHtml).$3c_$3e_,x1$19,x1$19)),q23_2=H.t(()=>H.a2(H.e(dIntegral$0).quot,y1$20,H.t(()=>H.a1(H.e(dNum1$14).fromInteger,2)))),q23_3=H.t(()=>H.a2(H.e(H.L$$fSemigroupHtml).$3c_$3e_,x1$19,z$21));p18_1=q23_1;p18_2=q23_2;p18_3=q23_3;continue;}};return H.a(g$17,[H.t(()=>H.a2(H.e(H.L$$fSemigroupHtml).$3c_$3e_,x$10,x$10)),H.t(()=>H.a2(H.e(dIntegral$0).quot,y$11,H.t(()=>H.a1(H.e(dNum$5).fromInteger,2)))),x$10]);}};return H.a2(f$8,eta1$2,eta$1);};
+  H.L$LynHtml$$ctoAttr = (ds$0)=>H.c(0,[H.e(ds$0)]);
+  H.L$LynHtml$$ctoAttr$1 = (ds$0)=>H.c(1,[H.e(ds$0)]);
+  H.L$LynHtml$$ctoAttr$2 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(0,[H.e(ds$0)]),H.t(()=>H.a2(H.B$$,H.T$pack,H.t(()=>H.e(H.B$$fShowInt).show)))));
+  H.L$LynHtml$$ctoAttr$3 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(0,[H.e(ds$0)]),H.t(()=>H.a2(H.B$$,H.T$pack,H.t(()=>H.e(H.B$$fShowInt64).show)))));
+  H.L$LynHtml$$ctoAttr$4 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(0,[H.e(ds$0)]),H.t(()=>H.a2(H.B$$,H.T$pack,H.t(()=>H.e(H.B$$fShowInteger).show)))));
+  H.L$LynHtml$$ctoAttr$5 = (d$0)=>{const co$1=H.e(H.e(d$0).eq_sel);return H.a2(H.B$$,(ds$2)=>H.c(0,[H.e(ds$2)]),H.T$pack);};
+  H.L$LynHtml$$ctoAttr$6 = (dToAttr$0)=>H.a2(H.B$maybe,H.n(2),H.t(()=>dToAttr$0));
+  H.L$LynHtml$$ctoAttr$7 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(0,[H.e(ds$0)]),H.L$showNumber));
+  H.L$LynHtml$$ctoHtml = (ds$0)=>H.c(1,[H.e(ds$0)]);
+  H.L$LynHtml$$ctoHtml$1 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(1,[H.e(ds$0)]),H.T$singleton));
+  H.L$LynHtml$$ctoHtml$2 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(1,[H.e(ds$0)]),H.t(()=>H.a2(H.B$$,H.T$pack,H.t(()=>H.e(H.B$$fShowInt).show)))));
+  H.L$LynHtml$$ctoHtml$3 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(1,[H.e(ds$0)]),H.t(()=>H.a2(H.B$$,H.T$pack,H.t(()=>H.e(H.B$$fShowInt64).show)))));
+  H.L$LynHtml$$ctoHtml$4 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(1,[H.e(ds$0)]),H.t(()=>H.a2(H.B$$,H.T$pack,H.t(()=>H.e(H.B$$fShowInteger).show)))));
+  H.L$LynHtml$$ctoHtml$5 = (ds$0)=>H.n(0);
+  H.L$LynHtml$$ctoHtml$6 = (dToHtml$0)=>H.a2(H.B$maybe,H.n(0),H.t(()=>H.e(dToHtml$0).toHtml));
+  H.L$LynHtml$$ctoHtml$7 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(1,[H.e(ds$0)]),H.L$showNumber));
+  H.L$LynJson$$c$2f_$3d_ = (x$0,y$1)=>{if(H.e(H.a2(H.e(H.L$$fEqJson).$3d_$3d_,x$0,y$1))){return false;}return true;};
+  H.L$LynJson$$c$3d_$3d_ = H.t(()=>(()=>{const dEq$0=H.t(()=>H.a2(H.B$$fEqTuple2,H.T$$fEqText,H.L$$fEqJson));const dEq$1=H.t(()=>H.a1(H.B$$fEqList,dEq$0));const dEq$2=H.t(()=>H.a1(H.B$$fEqList,H.L$$fEqJson));return (a$3,b$4)=>{const ds$7=H.e((()=>{const a$5=H.e(H.tag(H.e(a$3)));const b$6=H.e(H.tag(H.e(b$4)));return (a$5!==b$6?1:0);})());const ds$8=H.e(ds$7);if(ds$8===1){return false;}const wild$9=H.e(a$3);if(wild$9.t===1){const a1$10=wild$9.a[0];const wild$11=H.e(b$4);if(wild$11.t===1){const b1$12=wild$11.a[0];return H.a2(H.e(H.B$$fEqBool).$3d_$3d_,a1$10,b1$12);}return H.e(H.a1(H.B$patError,"lib/Lyn/Json.hs:26:13-14|case"));}if(wild$9.t===2){const a1$13=wild$9.a[0];const wild$14=H.e(b$4);if(wild$14.t===2){const b1$15=wild$14.a[0];return H.a2(H.e(H.B$$fEqInteger).$3d_$3d_,a1$13,b1$15);}return H.e(H.a1(H.B$patError,"lib/Lyn/Json.hs:26:13-14|case"));}if(wild$9.t===3){const a1$16=wild$9.a[0];const wild$17=H.e(b$4);if(wild$17.t===3){const b1$18=wild$17.a[0];return H.a2(H.e(H.B$$fEqDouble).$3d_$3d_,a1$16,b1$18);}return H.e(H.a1(H.B$patError,"lib/Lyn/Json.hs:26:13-14|case"));}if(wild$9.t===4){const a1$19=wild$9.a[0];const wild$20=H.e(b$4);if(wild$20.t===4){const b1$21=wild$20.a[0];return H.a2(H.e(H.T$$fEqText).$3d_$3d_,a1$19,b1$21);}return H.e(H.a1(H.B$patError,"lib/Lyn/Json.hs:26:13-14|case"));}if(wild$9.t===5){const a1$22=wild$9.a[0];const wild$23=H.e(b$4);if(wild$23.t===5){const b1$24=wild$23.a[0];return H.a2(H.e(dEq$2).$3d_$3d_,a1$22,b1$24);}return H.e(H.a1(H.B$patError,"lib/Lyn/Json.hs:26:13-14|case"));}if(wild$9.t===6){const a1$25=wild$9.a[0];const wild$26=H.e(b$4);if(wild$26.t===6){const b1$27=wild$26.a[0];return H.a2(H.e(dEq$1).$3d_$3d_,a1$25,b1$27);}return H.e(H.a1(H.B$patError,"lib/Lyn/Json.hs:26:13-14|case"));}return true;};})());
+  H.L$LynJson$$cshow = (x$0)=>H.a(H.e(H.L$$fShowJson).showsPrec,[0,x$0,H.n(0)]);
+  H.L$LynJson$$cshowList = (ls$0,s$1)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(H.L$$fShowJson).showsPrec,0)),ls$0,s$1]);
+  H.L$LynJson$$cshowsPrec = H.t(()=>(()=>{const dShow$0=H.t(()=>H.a1(H.B$$fShowList,H.L$$fShowJson));const dShow$1=H.t(()=>H.a2(H.B$$fShowTuple2,H.T$$fShowText,H.L$$fShowJson));const dShow$2=H.t(()=>H.a1(H.B$$fShowList,dShow$1));return (ds$3,ds$4)=>{const wild$5=H.e(ds$4);if(wild$5.t===0){return H.a1(H.B$showString,H.s("JNull"));}if(wild$5.t===1){const b1$6=wild$5.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,ds$3,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("JBool "))),H.t(()=>H.a2(H.e(H.B$$fShowBool).showsPrec,11,b1$6)))));}if(wild$5.t===2){const b1$7=wild$5.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,ds$3,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("JInt "))),H.t(()=>H.a2(H.e(H.B$$fShowInteger).showsPrec,11,b1$7)))));}if(wild$5.t===3){const b1$8=wild$5.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,ds$3,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("JNum "))),H.t(()=>H.a2(H.e(H.B$$fShowDouble).showsPrec,11,b1$8)))));}if(wild$5.t===4){const b1$9=wild$5.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,ds$3,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("JText "))),H.t(()=>H.a2(H.e(H.T$$fShowText).showsPrec,11,b1$9)))));}if(wild$5.t===5){const b1$10=wild$5.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,ds$3,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("JList "))),H.t(()=>H.a2(H.e(dShow$0).showsPrec,11,b1$10)))));}const b1$11=wild$5.a[0];return H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,ds$3,11)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("JObject "))),H.t(()=>H.a2(H.e(dShow$2).showsPrec,11,b1$11)))));};})());
+  H.L$LynServer$$casks = H.t(()=>H.e(H.L$$fMonadIOServer).liftIO);
+  H.L$LynServer$$ctoHandler = (h$0,ds$1)=>H.a2(H.B$void,H.L$$fFunctorHandler,h$0);
+  H.L$LynServer$$ctoHandler$1 = (d$0,dToHandler$1)=>{const co$2=H.e(H.e(d$0).eq_sel);return (f$3,e$4)=>H.a2(dToHandler$1,H.t(()=>H.a1(f$3,e$4)),e$4);};
+  H.L$LynWire$$cconBuild = (dGCon$0,dGCon$1,n$2,r$3)=>{if(H.e(H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,n$2,H.t(()=>H.a2(H.B$map,H.B$fst,H.t(()=>H.a1(H.e(dGCon$0).conNames,H.n(0)))))]))){return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$4)=>H.c(0,[ds$4]),H.t(()=>H.a2(H.e(dGCon$0).conBuild,n$2,r$3))]);}return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$5)=>H.c(1,[ds$5]),H.t(()=>H.a2(H.e(dGCon$1).conBuild,n$2,r$3))]);};
+  H.L$LynWire$$cconBuild$1 = (dConstructor$0,dGProd$1,ds$2,r$3)=>{return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,H.t(()=>H.a2(H.B$$,(ds$4)=>ds$4,H.B$fst)),H.t(()=>(()=>{const wild$5=H.e(r$3);if(wild$5.t===0){const fs$6=wild$5.a[0];return H.a(H.e(dGProd$1).prodFrom,[true,fs$6,H.n(0)]);}const vs$7=wild$5.a[0];if(H.e(H.a2(H.e(H.B$$fEqInt).$3d_$3d_,H.t(()=>H.a1(H.e(H.B$$fFoldableList).length,vs$7)),H.t(()=>H.a1(H.e(dGProd$1).prodSize,H.n(0)))))){return H.a(H.e(dGProd$1).prodFrom,[false,H.n(0),vs$7]);}return H.c(0,["another number of values is needed"]);})())]);};
+  H.L$LynWire$$cconNames = (dGCon$0,dGCon$1,ds$2)=>H.a2(H.B$$2b_$2b_,H.t(()=>H.a1(H.e(dGCon$0).conNames,H.n(0))),H.t(()=>H.a1(H.e(dGCon$1).conNames,H.n(0))));
+  H.L$LynWire$$cconNames$1 = (dConstructor$0,dGProd$1)=>{const dIP$2=null;const dGCon$3=H.t(()=>H.a2(H.L$$fGConM1,dConstructor$0,dGProd$1));return (ds$4)=>H.c(1,[H.c(0,[H.t(()=>H.a1(H.e(dGCon$3).nameOf,H.t(()=>H.a1(H.B$undefined,null)))),H.t(()=>H.a1(H.e(dGProd$1).prodSize,H.n(0)))]),H.n(0)]);};
+  H.L$LynWire$$cconRec = (dGCon$0,dGCon$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){const a$4=wild$3.a[0];return H.a1(H.e(dGCon$0).conRec,a$4);}const b$5=wild$3.a[0];return H.a1(H.e(dGCon$1).conRec,b$5);};
+  H.L$LynWire$$cconRec$1 = (dConstructor$0,dGProd$1,m$2)=>{if(H.e(H.a1(H.e(dConstructor$0).conIsRecord,m$2))){return H.c(0,[H.t(()=>H.a1(H.e(dGProd$1).prodTo,m$2))]);}return H.c(1,[H.t(()=>H.a2(H.B$map,H.B$snd,H.t(()=>H.a1(H.e(dGProd$1).prodTo,m$2))))]);};
+  H.L$LynWire$$cfromWire = (ds$0)=>H.c(1,[H.n(0)]);
+  H.L$LynWire$$cfromWire$1 = (ds$0)=>H.c(1,[ds$0]);
+  H.L$LynWire$$cfromWire$10 = (ds$0)=>{const fail$2=(ds$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"one character is needed, not ",H.t(()=>H.a1(H.L$what,ds$0))))]);const wild$3=H.e(ds$0);if(wild$3.t===4){const t$4=wild$3.a[0];const wild$5=H.e(H.a1(H.T$unpack,t$4));if(wild$5.t===1){const c$6=wild$5.a[0];const ds$7=wild$5.a[1];const wild$8=H.e(ds$7);if(wild$8.t===0){return H.c(1,[c$6]);}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));};
+  H.L$LynWire$$cfromWire$11 = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===4){const t$2=wild$1.a[0];return H.c(1,[t$2]);}return H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"a text is needed, not ",H.t(()=>H.a1(H.L$what,ds$0))))]);};
+  H.L$LynWire$$cfromWire$12 = (ds$0)=>{const fail$2=(ds$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"true or false is needed, not ",H.t(()=>H.a1(H.L$what,ds$0))))]);const wild$3=H.e(ds$0);if(wild$3.t===1){const b$4=wild$3.a[0];return H.c(1,[b$4]);}if(wild$3.t===2){const ds$5=wild$3.a[0];if(H.e(H.a2(H.e(H.B$$fEqInteger).$3d_$3d_,ds$5,0))){return H.c(1,[false]);}if(H.e(H.a2(H.e(H.B$$fEqInteger).$3d_$3d_,ds$5,1))){return H.c(1,[true]);}return H.a1(fail$2,H.n(0));}if(wild$3.t===4){const ds$6=wild$3.a[0];if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$6,"true"))){return H.c(1,[true]);}if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$6,"false"))){return H.c(1,[false]);}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));};
+  H.L$LynWire$$cfromWire$13 = (ds$0)=>{const fail$2=(ds$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"a number is needed, not ",H.t(()=>H.a1(H.L$what,ds$0))))]);const wild$3=H.e(ds$0);if(wild$3.t===2){const n$4=wild$3.a[0];return H.c(1,[H.t(()=>H.a1(H.e(H.B$$fNumDouble).fromInteger,n$4))]);}if(wild$3.t===3){const d$5=wild$3.a[0];return H.c(1,[d$5]);}if(wild$3.t===4){const ds$6=wild$3.a[0];if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$6,"NaN"))){return H.c(1,[H.t(()=>H.a2(H.e(H.B$$fFractionalDouble).$2f_,0,0))]);}if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$6,"Infinity"))){return H.c(1,[H.t(()=>H.a2(H.e(H.B$$fFractionalDouble).$2f_,1,0))]);}if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$6,"-Infinity"))){return H.c(1,[H.t(()=>H.a1(H.e(H.B$$fNumDouble).negate,H.t(()=>H.a2(H.e(H.B$$fFractionalDouble).$2f_,1,0))))]);}if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$6,"-0"))){return H.c(1,[H.t(()=>H.a1(H.e(H.B$$fNumDouble).negate,0))]);}const wild$7=H.e(H.a(H.T$signed,[H.B$$fNumDouble,H.T$double,H.t(()=>H.a1(H.T$strip,ds$6))]));if(wild$7.t===1){const ds$8=wild$7.a[0];const wild$9=H.e(ds$8);const d$10=wild$9.a[0];const ds$11=wild$9.a[1];if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$11,H.t(()=>"")))){return H.c(1,[d$10]);}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));};
+  H.L$LynWire$$cfromWire$14 = (j$0)=>{return H.a2(H.e(H.B$$fMonadEither).$3e_$3e_$3d_,H.t(()=>H.a1(H.L$wholeNumber,j$0)),(n$1)=>{if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fOrdInteger).$3c_,n$1,H.t(()=>H.a1(H.e(H.B$$fIntegralInt).toInteger,H.t(()=>H.e(H.B$$fBoundedInt).minBound))))),H.t(()=>H.a2(H.e(H.B$$fOrdInteger).$3e_,n$1,H.t(()=>H.a1(H.e(H.B$$fIntegralInt).toInteger,H.t(()=>H.e(H.B$$fBoundedInt).maxBound)))))))){return H.c(0,["this number is too large"]);}return H.c(1,[H.t(()=>H.a1(H.e(H.B$$fNumInt).fromInteger,n$1))]);});};
+  H.L$LynWire$$cfromWire$15 = (j$0)=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,H.t(()=>H.a2(H.B$fromIntegral,H.B$$fIntegralInt,H.B$$fNumInt64)),H.t(()=>H.a1(H.e(H.L$$fWireInt).fromWire,j$0))]);
+  H.L$LynWire$$cfromWire$2 = (dWire$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.c(1,[H.n(0)]);}if(H.e(H.a1(H.e(dWire$0).hasNull,H.n(0)))){const fail$4=(ds$3)=>H.c(0,["a list with one value is needed"]);const wild$5=H.e(ds$1);if(wild$5.t===5){const ds$6=wild$5.a[0];const wild$7=H.e(ds$6);if(wild$7.t===1){const x$8=wild$7.a[0];const ds$9=wild$7.a[1];const wild$10=H.e(ds$9);if(wild$10.t===0){return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$11)=>H.c(1,[ds$11]),H.t(()=>H.a1(H.e(dWire$0).fromWire,x$8))]);}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));}return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$12)=>H.c(1,[ds$12]),H.t(()=>H.a1(H.e(dWire$0).fromWire,ds$1))]);};
+  H.L$LynWire$$cfromWire$3 = (dWire$0,j$1)=>{return H.a2(H.e(H.B$$fMonadEither).$3e_$3e_$3d_,H.t(()=>H.a1(H.e(dWire$0).fromWires,j$1)),(ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.c(0,["a list with something in it is needed"]);}const x$4=wild$3.a[0];const xs$5=wild$3.a[1];return H.c(1,[H.c(0,[x$4,xs$5])]);});};
+  H.L$LynWire$$cfromWire$4 = (dOrd$0,dWire$1)=>{const dWire$2=H.t(()=>H.a1(H.L$$fWireList,dWire$1));return (j$3)=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,H.t(()=>H.a1(H.S$fromList,dOrd$0)),H.t(()=>H.a1(H.e(dWire$2).fromWire,j$3))]);};
+  H.L$LynWire$$cfromWire$5 = (dWire$0,dWire$1,dWire$2,dWire$3,ds$4)=>{const fail$6=(ds$5)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"four values are needed, not ",H.t(()=>H.a1(H.L$what,ds$4))))]);const wild$7=H.e(ds$4);if(wild$7.t===5){const ds$8=wild$7.a[0];const wild$9=H.e(ds$8);if(wild$9.t===1){const a$10=wild$9.a[0];const ds$11=wild$9.a[1];const wild$12=H.e(ds$11);if(wild$12.t===1){const b$13=wild$12.a[0];const ds$14=wild$12.a[1];const wild$15=H.e(ds$14);if(wild$15.t===1){const c$16=wild$15.a[0];const ds$17=wild$15.a[1];const wild$18=H.e(ds$17);if(wild$18.t===1){const d$19=wild$18.a[0];const ds$20=wild$18.a[1];const wild$21=H.e(ds$20);if(wild$21.t===0){return H.a2(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$22,ds$23,ds$24,ds$25)=>H.c(0,[ds$22,ds$23,ds$24,ds$25]),H.t(()=>H.a1(H.e(dWire$0).fromWire,a$10))])),H.t(()=>H.a1(H.e(dWire$1).fromWire,b$13)))),H.t(()=>H.a1(H.e(dWire$2).fromWire,c$16)))),H.t(()=>H.a1(H.e(dWire$3).fromWire,d$19)));}return H.a1(fail$6,H.n(0));}return H.a1(fail$6,H.n(0));}return H.a1(fail$6,H.n(0));}return H.a1(fail$6,H.n(0));}return H.a1(fail$6,H.n(0));}return H.a1(fail$6,H.n(0));};
+  H.L$LynWire$$cfromWire$6 = (dWire$0,dWire$1,dWire$2,ds$3)=>{const fail$5=(ds$4)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"three values are needed, not ",H.t(()=>H.a1(H.L$what,ds$3))))]);const wild$6=H.e(ds$3);if(wild$6.t===5){const ds$7=wild$6.a[0];const wild$8=H.e(ds$7);if(wild$8.t===1){const a$9=wild$8.a[0];const ds$10=wild$8.a[1];const wild$11=H.e(ds$10);if(wild$11.t===1){const b$12=wild$11.a[0];const ds$13=wild$11.a[1];const wild$14=H.e(ds$13);if(wild$14.t===1){const c$15=wild$14.a[0];const ds$16=wild$14.a[1];const wild$17=H.e(ds$16);if(wild$17.t===0){return H.a2(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a2(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$18,ds$19,ds$20)=>H.c(0,[ds$18,ds$19,ds$20]),H.t(()=>H.a1(H.e(dWire$0).fromWire,a$9))])),H.t(()=>H.a1(H.e(dWire$1).fromWire,b$12)))),H.t(()=>H.a1(H.e(dWire$2).fromWire,c$15)));}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));}return H.a1(fail$5,H.n(0));};
+  H.L$LynWire$$cfromWire$7 = (dWire$0,dWire$1,ds$2)=>{const fail$4=(ds$3)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"two values are needed, not ",H.t(()=>H.a1(H.L$what,ds$2))))]);const wild$5=H.e(ds$2);if(wild$5.t===5){const ds$6=wild$5.a[0];const wild$7=H.e(ds$6);if(wild$7.t===1){const a$8=wild$7.a[0];const ds$9=wild$7.a[1];const wild$10=H.e(ds$9);if(wild$10.t===1){const b$11=wild$10.a[0];const ds$12=wild$10.a[1];const wild$13=H.e(ds$12);if(wild$13.t===0){return H.a2(H.e(H.B$$fApplicativeEither).$3c_$2a_$3e_,H.t(()=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$14,ds$15)=>H.c(0,[ds$14,ds$15]),H.t(()=>H.a1(H.e(dWire$0).fromWire,a$8))])),H.t(()=>H.a1(H.e(dWire$1).fromWire,b$11)));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));};
+  H.L$LynWire$$cfromWire$8 = (dOrd$0,dWire$1,dWire$2)=>{const dWire$3=H.t(()=>H.a2(H.L$$fWireTuple2,dWire$1,dWire$2));const dWire$4=H.t(()=>H.a1(H.L$$fWireList,dWire$3));return (j$5)=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,H.t(()=>H.a1(H.M$fromList,dOrd$0)),H.t(()=>H.a1(H.e(dWire$4).fromWire,j$5))]);};
+  H.L$LynWire$$cfromWire$9 = (dWire$0,dWire$1,ds$2)=>{const fail$4=(ds$3)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"Left or Right is needed, not ",H.t(()=>H.a1(H.L$what,ds$2))))]);const wild$5=H.e(ds$2);if(wild$5.t===6){const ds$6=wild$5.a[0];const wild$7=H.e(ds$6);if(wild$7.t===1){const ds$8=wild$7.a[0];const ds$9=wild$7.a[1];const wild$10=H.e(ds$8);const ds$11=wild$10.a[0];const a$12=wild$10.a[1];const fail$16=(ds$13)=>{if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$11,"Right"))){const wild$14=H.e(ds$9);if(wild$14.t===0){return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$15)=>H.c(1,[ds$15]),H.t(()=>H.a1(H.e(dWire$1).fromWire,a$12))]);}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));};if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$11,"Left"))){const wild$17=H.e(ds$9);if(wild$17.t===0){return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$18)=>H.c(0,[ds$18]),H.t(()=>H.a1(H.e(dWire$0).fromWire,a$12))]);}return H.a1(fail$16,H.n(0));}return H.a1(fail$16,H.n(0));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));};
+  H.L$LynWire$$cfromWires = (dWire$0)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a1(H.L$$fWireMaybe,dWire$0)));
+  H.L$LynWire$$cfromWires$1 = (dWire$0)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a1(H.L$$fWireNonEmpty,dWire$0)));
+  H.L$LynWire$$cfromWires$10 = (dWire$0,dWire$1)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a2(H.L$$fWireEither,dWire$0,dWire$1)));
+  H.L$LynWire$$cfromWires$11 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireText));
+  H.L$LynWire$$cfromWires$12 = (j$0)=>H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,H.T$unpack,H.t(()=>H.a1(H.e(H.L$$fWireText).fromWire,j$0))]);
+  H.L$LynWire$$cfromWires$13 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireBool));
+  H.L$LynWire$$cfromWires$14 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireDouble));
+  H.L$LynWire$$cfromWires$15 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireInteger));
+  H.L$LynWire$$cfromWires$16 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireInt));
+  H.L$LynWire$$cfromWires$17 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireInt64));
+  H.L$LynWire$$cfromWires$2 = (dWire$0)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a1(H.L$$fWireList,dWire$0)));
+  H.L$LynWire$$cfromWires$3 = (dOrd$0,dWire$1)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a2(H.L$$fWireSet,dOrd$0,dWire$1)));
+  H.L$LynWire$$cfromWires$4 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireJson));
+  H.L$LynWire$$cfromWires$5 = H.t(()=>H.a1(H.L$$dmfromWires,H.L$$fWireUnit));
+  H.L$LynWire$$cfromWires$6 = (dWire$0,dWire$1,dWire$2,dWire$3)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a(H.L$$fWireTuple4,[dWire$0,dWire$1,dWire$2,dWire$3])));
+  H.L$LynWire$$cfromWires$7 = (dWire$0,dWire$1,dWire$2)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a(H.L$$fWireTuple3,[dWire$0,dWire$1,dWire$2])));
+  H.L$LynWire$$cfromWires$8 = (dWire$0,dWire$1)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a2(H.L$$fWireTuple2,dWire$0,dWire$1)));
+  H.L$LynWire$$cfromWires$9 = (dOrd$0,dWire$1,dWire$2)=>H.a1(H.L$$dmfromWires,H.t(()=>H.a(H.L$$fWireMap,[dOrd$0,dWire$1,dWire$2])));
+  H.L$LynWire$$cgFrom = (dGCon$0,j$1)=>{return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(ds$2)=>ds$2,H.t(()=>(()=>{const ds$3=H.t(()=>H.a1(H.e(dGCon$0).conNames,H.n(0)));const fail$26=(ds$4)=>{if(H.e(H.a(H.B$all,[H.B$$fFoldableList,H.t(()=>H.a2(H.B$$,H.t(()=>(()=>{const v$5=H.t(()=>H.e(H.B$$fEqInt).$3d_$3d_);const v$6=0;return (v$7)=>H.a2(v$5,v$7,v$6);})()),H.B$snd)),ds$3]))){const fail$9=(ds$8)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,H.t(()=>H.a2(H.T$intercalate,", ",H.t(()=>H.a2(H.B$map,H.B$fst,ds$3)))),H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," is needed, not ",H.t(()=>H.a1(H.L$what,j$1))))))]);const wild$10=H.e(j$1);if(wild$10.t===4){const t$11=wild$10.a[0];if(H.e(H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,t$11,H.t(()=>H.a2(H.B$map,H.B$fst,ds$3))]))){return H.a2(H.e(dGCon$0).conBuild,t$11,H.c(1,[H.n(0)]));}return H.a1(fail$9,H.n(0));}return H.a1(fail$9,H.n(0));}const fail$13=(ds$12)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"one of ",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,H.t(()=>H.a2(H.T$intercalate,", ",H.t(()=>H.a2(H.B$map,H.B$fst,ds$3)))),H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," is needed, not ",H.t(()=>H.a1(H.L$what,j$1))))))))]);const wild$14=H.e(j$1);if(wild$14.t===6){const fs$15=wild$14.a[0];const wild$16=H.e(H.a(H.B$lookup,[H.T$$fEqText,"tag",fs$15]));if(wild$16.t===1){const ds$17=wild$16.a[0];const wild$18=H.e(ds$17);if(wild$18.t===4){const t$19=wild$18.a[0];if(H.e(H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,t$19,H.t(()=>H.a2(H.B$map,H.B$fst,ds$3))]))){return H.a2(H.e(dGCon$0).conBuild,t$19,H.t(()=>(()=>{const fail$21=(ds$20)=>H.c(0,[fs$15]);const wild$22=H.e(H.a(H.B$lookup,[H.T$$fEqText,"args",fs$15]));if(wild$22.t===1){const ds$23=wild$22.a[0];const wild$24=H.e(ds$23);if(wild$24.t===5){const vs$25=wild$24.a[0];return H.c(1,[vs$25]);}return H.a1(fail$21,H.n(0));}return H.a1(fail$21,H.n(0));})()));}return H.a1(fail$13,H.n(0));}return H.a1(fail$13,H.n(0));}return H.a1(fail$13,H.n(0));}return H.a1(fail$13,H.n(0));};const wild$27=H.e(ds$3);if(wild$27.t===1){const ds$28=wild$27.a[0];const ds$29=wild$27.a[1];const wild$30=H.e(ds$28);const n$31=wild$30.a[0];const size$32=wild$30.a[1];const wild$33=H.e(ds$29);if(wild$33.t===0){const wild$34=H.e(j$1);if(wild$34.t===6){const fs$35=wild$34.a[0];return H.a2(H.e(dGCon$0).conBuild,n$31,H.c(0,[fs$35]));}if(H.e(H.a2(H.e(H.B$$fEqInt).$3d_$3d_,size$32,1))){return H.a2(H.e(dGCon$0).conBuild,n$31,H.c(1,[H.c(1,[j$1,H.n(0)])]));}const fail$37=(ds$36)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,n$31,H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," is needed, not ",H.t(()=>H.a1(H.L$what,j$1))))))]);const wild$38=H.e(j$1);if(wild$38.t===4){const t$39=wild$38.a[0];if(H.e(H.a2(H.e(H.B$$fEqInt).$3d_$3d_,size$32,0))){if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,t$39,n$31))){return H.a2(H.e(dGCon$0).conBuild,n$31,H.c(1,[H.n(0)]));}return H.a1(fail$37,H.n(0));}return H.a1(fail$37,H.n(0));}if(wild$38.t===5){const vs$40=wild$38.a[0];return H.a2(H.e(dGCon$0).conBuild,n$31,H.c(1,[vs$40]));}return H.a1(fail$37,H.n(0));}return H.a1(fail$26,H.n(0));}return H.a1(fail$26,H.n(0));})())]);};
+  H.L$LynWire$$cgTo = (dGCon$0,ds$1)=>{const ds$2=H.t(()=>H.a1(H.e(dGCon$0).conNames,H.n(0)));const ds$3=H.t(()=>H.a1(H.e(dGCon$0).conRec,ds$1));const fail$11=(ds$4)=>{if(H.e(H.a(H.B$all,[H.B$$fFoldableList,H.t(()=>H.a2(H.B$$,H.t(()=>(()=>{const v$5=H.t(()=>H.e(H.B$$fEqInt).$3d_$3d_);const v$6=0;return (v$7)=>H.a2(v$5,v$7,v$6);})()),H.B$snd)),H.t(()=>H.a1(H.e(dGCon$0).conNames,H.n(0)))]))){return H.c(4,[H.e(H.a1(H.e(dGCon$0).nameOf,ds$1))]);}const wild$8=H.e(ds$3);if(wild$8.t===0){const fs$9=wild$8.a[0];return H.c(6,[H.c(1,[H.c(0,["tag",H.t(()=>H.c(4,[H.e(H.a1(H.e(dGCon$0).nameOf,ds$1))]))]),fs$9])]);}const vs$10=wild$8.a[0];return H.c(6,[H.c(1,[H.c(0,["tag",H.t(()=>H.c(4,[H.e(H.a1(H.e(dGCon$0).nameOf,ds$1))]))]),H.t(()=>(H.e(H.a1(H.B$not,H.t(()=>H.a1(H.e(H.B$$fFoldableList).null,vs$10))))?H.c(1,[H.c(0,["args",H.c(5,[vs$10])]),H.n(0)]):H.n(0)))])]);};const wild$12=H.e(ds$2);if(wild$12.t===1){const ds$14=wild$12.a[1];const wild$15=H.e(ds$14);if(wild$15.t===0){const wild$16=H.e(ds$3);if(wild$16.t===0){const fs$17=wild$16.a[0];return H.c(6,[fs$17]);}const ds$18=wild$16.a[0];const fail$20=(ds$19)=>H.c(5,[ds$18]);const wild$21=H.e(ds$18);if(wild$21.t===1){const v$22=wild$21.a[0];const ds$23=wild$21.a[1];const wild$24=H.e(ds$23);if(wild$24.t===0){return v$22;}return H.a1(fail$20,H.n(0));}return H.a1(fail$20,H.n(0));}return H.a1(fail$11,H.n(0));}return H.a1(fail$11,H.n(0));};
+  H.L$LynWire$$chasNull = (ds$0)=>true;
+  H.L$LynWire$$chasNull$1 = (ds$0)=>true;
+  H.L$LynWire$$chasNull$10 = (dWire$0,dWire$1)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a2(H.L$$fWireEither,dWire$0,dWire$1)));
+  H.L$LynWire$$chasNull$11 = H.t(()=>H.a1(H.L$$dmhasNull,H.L$$fWireText));
+  H.L$LynWire$$chasNull$12 = H.t(()=>H.a1(H.L$$dmhasNull,H.L$$fWireChar));
+  H.L$LynWire$$chasNull$13 = H.t(()=>H.a1(H.L$$dmhasNull,H.L$$fWireBool));
+  H.L$LynWire$$chasNull$14 = H.t(()=>H.a1(H.L$$dmhasNull,H.L$$fWireDouble));
+  H.L$LynWire$$chasNull$15 = H.t(()=>H.a1(H.L$$dmhasNull,H.L$$fWireInteger));
+  H.L$LynWire$$chasNull$16 = H.t(()=>H.a1(H.L$$dmhasNull,H.L$$fWireInt));
+  H.L$LynWire$$chasNull$17 = H.t(()=>H.a1(H.L$$dmhasNull,H.L$$fWireInt64));
+  H.L$LynWire$$chasNull$2 = (dWire$0,ds$1)=>true;
+  H.L$LynWire$$chasNull$3 = (dWire$0)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a1(H.L$$fWireNonEmpty,dWire$0)));
+  H.L$LynWire$$chasNull$4 = (dWire$0)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a1(H.L$$fWireList,dWire$0)));
+  H.L$LynWire$$chasNull$5 = (dOrd$0,dWire$1)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a2(H.L$$fWireSet,dOrd$0,dWire$1)));
+  H.L$LynWire$$chasNull$6 = (dWire$0,dWire$1,dWire$2,dWire$3)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a(H.L$$fWireTuple4,[dWire$0,dWire$1,dWire$2,dWire$3])));
+  H.L$LynWire$$chasNull$7 = (dWire$0,dWire$1,dWire$2)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a(H.L$$fWireTuple3,[dWire$0,dWire$1,dWire$2])));
+  H.L$LynWire$$chasNull$8 = (dWire$0,dWire$1)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a2(H.L$$fWireTuple2,dWire$0,dWire$1)));
+  H.L$LynWire$$chasNull$9 = (dOrd$0,dWire$1,dWire$2)=>H.a1(H.L$$dmhasNull,H.t(()=>H.a(H.L$$fWireMap,[dOrd$0,dWire$1,dWire$2])));
+  H.L$LynWire$$cnameOf = (dGCon$0,dGCon$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){const a$4=wild$3.a[0];return H.a1(H.e(dGCon$0).nameOf,a$4);}const b$5=wild$3.a[0];return H.a1(H.e(dGCon$1).nameOf,b$5);};
+  H.L$LynWire$$cnameOf$1 = (dConstructor$0,dGProd$1)=>{return H.a2(H.B$$,H.T$pack,H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$filter,H.t(()=>(()=>{const v$2=H.t(()=>H.a2(H.B$notElem,H.B$$fFoldableList,H.B$$fEqChar));const v$3=H.s("()");return (v$4)=>H.a2(v$2,v$4,v$3);})()))),H.t(()=>H.e(dConstructor$0).conName))));};
+  H.L$LynWire$$cprodFrom = (ds$0,ds$1,vs$2)=>H.c(1,[H.c(0,[H.n(0),vs$2])]);
+  H.L$LynWire$$cprodFrom$1 = (dGProd$0,dGProd$1,named$2,fs$3,vs$4)=>{return H.a2(H.e(H.B$$fMonadEither).$3e_$3e_$3d_,H.t(()=>H.a(H.e(dGProd$0).prodFrom,[named$2,fs$3,vs$4])),(ds$5)=>{const wild$6=H.e(ds$5);const a$7=wild$6.a[0];const vs1$8=wild$6.a[1];return H.a2(H.e(H.B$$fMonadEither).$3e_$3e_$3d_,H.t(()=>H.a(H.e(dGProd$1).prodFrom,[named$2,fs$3,vs1$8])),(ds$9)=>{const wild$10=H.e(ds$9);const b$11=wild$10.a[0];const vs2$12=wild$10.a[1];return H.c(1,[H.c(0,[H.c(0,[a$7,b$11]),vs2$12])]);});});};
+  H.L$LynWire$$cprodFrom$2 = (dSelector$0,dWire$1,named$2,fs$3,vs$4)=>{const name$5=H.t(()=>H.a1(H.e(dSelector$0).selName,H.t(()=>H.a1(H.B$undefined,null))));if(H.e(named$2)){const wild$9=H.e(H.a1(H.e(dWire$1).fromWire,H.t(()=>H.a(H.B$maybe,[H.n(0),H.B$id,H.t(()=>(()=>{const n$6=H.t(()=>H.a1(H.T$pack,name$5));const wild$7=H.e(H.a(H.B$lookup,[H.T$$fEqText,n$6,fs$3]));if(wild$7.t===0){return H.a(H.B$lookup,[H.T$$fEqText,H.t(()=>H.a1(H.L$snake,n$6)),fs$3]);}const v$8=wild$7.a[0];return H.c(1,[v$8]);})())]))));if(wild$9.t===0){const e$10=wild$9.a[0];return H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,H.t(()=>H.a1(H.T$pack,name$5)),H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,": ",e$10))))]);}const a$11=wild$9.a[0];return H.c(1,[H.c(0,[a$11,vs$4])]);}const wild$12=H.e(vs$4);if(wild$12.t===1){const v$13=wild$12.a[0];const rest$14=wild$12.a[1];return H.a(H.B$$3c_$$3e_,[H.B$$fFunctorEither,(a$15)=>H.c(0,[a$15,rest$14]),H.t(()=>H.a1(H.e(dWire$1).fromWire,v$13))]);}return H.c(0,["a value is missing"]);};
+  H.L$LynWire$$cprodSize = (ds$0)=>0;
+  H.L$LynWire$$cprodSize$1 = (dSelector$0,dWire$1,ds$2)=>1;
+  H.L$LynWire$$cprodSize$2 = (dGProd$0,dGProd$1,ds$2)=>H.a2(H.e(H.B$$fNumInt).$2b_,H.t(()=>H.a1(H.e(dGProd$0).prodSize,H.n(0))),H.t(()=>H.a1(H.e(dGProd$1).prodSize,H.n(0))));
+  H.L$LynWire$$cprodTo = (ds$0)=>H.n(0);
+  H.L$LynWire$$cprodTo$1 = (dGProd$0,dGProd$1,ds$2)=>{const wild$3=H.e(ds$2);const a$4=wild$3.a[0];const b$5=wild$3.a[1];return H.a2(H.B$$2b_$2b_,H.t(()=>H.a1(H.e(dGProd$0).prodTo,a$4)),H.t(()=>H.a1(H.e(dGProd$1).prodTo,b$5)));};
+  H.L$LynWire$$cprodTo$2 = (dSelector$0,dWire$1,m$2)=>H.c(1,[H.c(0,[H.t(()=>H.a1(H.T$pack,H.t(()=>H.a1(H.e(dSelector$0).selName,m$2)))),H.t(()=>H.a1(H.e(dWire$1).toWire,m$2))]),H.n(0)]);
+  H.L$LynWire$$ctoWire = (ds$0)=>H.c(1,[H.e(ds$0)]);
+  H.L$LynWire$$ctoWire$1 = (ds$0)=>H.c(4,[H.e(ds$0)]);
+  H.L$LynWire$$ctoWire$10 = (dOrd$0,dWire$1)=>H.a2(H.B$$,(ds$2)=>H.c(5,[ds$2]),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$map,H.t(()=>H.e(dWire$1).toWire))),H.S$toAscList)));
+  H.L$LynWire$$ctoWire$11 = (dWire$0,dWire$1)=>{return H.a2(H.B$$,(ds$2)=>H.c(6,[ds$2]),(ds$3)=>{const wild$4=H.e(ds$3);if(wild$4.t===0){const a$5=wild$4.a[0];return H.c(1,[H.c(0,["Left",H.t(()=>H.a1(H.e(dWire$0).toWire,a$5))]),H.n(0)]);}const b$6=wild$4.a[0];return H.c(1,[H.c(0,["Right",H.t(()=>H.a1(H.e(dWire$1).toWire,b$6))]),H.n(0)]);});};
+  H.L$LynWire$$ctoWire$12 = (d$0)=>{if(H.e(H.a1(H.e(H.B$$fRealFloatDouble).isNaN,d$0))){return H.c(4,[H.e("NaN")]);}if(H.e(H.a1(H.e(H.B$$fRealFloatDouble).isInfinite,d$0))){return H.c(4,[H.e((H.e(H.a2(H.e(H.B$$fOrdDouble).$3e_,d$0,0))?"Infinity":"-Infinity"))]);}if(H.e(H.a1(H.e(H.B$$fRealFloatDouble).isNegativeZero,d$0))){return H.c(4,[H.e("-0")]);}return H.c(3,[H.e(d$0)]);};
+  H.L$LynWire$$ctoWire$13 = H.t(()=>H.a2(H.B$$,H.L$safeInt,H.t(()=>H.e(H.B$$fIntegralInt64).toInteger)));
+  H.L$LynWire$$ctoWire$14 = H.t(()=>H.a2(H.B$$,H.L$safeInt,H.t(()=>H.e(H.B$$fIntegralInt).toInteger)));
+  H.L$LynWire$$ctoWire$2 = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(4,[H.e(ds$0)]),H.T$singleton));
+  H.L$LynWire$$ctoWire$3 = (ds$0)=>H.n(0);
+  H.L$LynWire$$ctoWire$4 = (dWire$0,ds$1)=>{const wild$2=H.e(ds$1);const x$3=wild$2.a[0];const xs$4=wild$2.a[1];return H.a1(H.e(dWire$0).toWires,H.c(1,[x$3,xs$4]));};
+  H.L$LynWire$$ctoWire$5 = (dWire$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}const a$3=wild$2.a[0];if(H.e(H.a1(H.e(dWire$0).hasNull,H.n(0)))){return H.c(5,[H.c(1,[H.t(()=>H.a1(H.e(dWire$0).toWire,a$3)),H.n(0)])]);}return H.a1(H.e(dWire$0).toWire,a$3);};
+  H.L$LynWire$$ctoWire$6 = (dWire$0,dWire$1,ds$2)=>{const wild$3=H.e(ds$2);const a$4=wild$3.a[0];const b$5=wild$3.a[1];return H.c(5,[H.c(1,[H.t(()=>H.a1(H.e(dWire$0).toWire,a$4)),H.c(1,[H.t(()=>H.a1(H.e(dWire$1).toWire,b$5)),H.n(0)])])]);};
+  H.L$LynWire$$ctoWire$7 = (dWire$0,dWire$1,dWire$2,ds$3)=>{const wild$4=H.e(ds$3);const a$5=wild$4.a[0];const b$6=wild$4.a[1];const c$7=wild$4.a[2];return H.c(5,[H.c(1,[H.t(()=>H.a1(H.e(dWire$0).toWire,a$5)),H.c(1,[H.t(()=>H.a1(H.e(dWire$1).toWire,b$6)),H.c(1,[H.t(()=>H.a1(H.e(dWire$2).toWire,c$7)),H.n(0)])])])]);};
+  H.L$LynWire$$ctoWire$8 = (dWire$0,dWire$1,dWire$2,dWire$3,ds$4)=>{const wild$5=H.e(ds$4);const a$6=wild$5.a[0];const b$7=wild$5.a[1];const c$8=wild$5.a[2];const d$9=wild$5.a[3];return H.c(5,[H.c(1,[H.t(()=>H.a1(H.e(dWire$0).toWire,a$6)),H.c(1,[H.t(()=>H.a1(H.e(dWire$1).toWire,b$7)),H.c(1,[H.t(()=>H.a1(H.e(dWire$2).toWire,c$8)),H.c(1,[H.t(()=>H.a1(H.e(dWire$3).toWire,d$9)),H.n(0)])])])])]);};
+  H.L$LynWire$$ctoWire$9 = (dOrd$0,dWire$1,dWire$2,m$3)=>{return H.c(5,[H.t(()=>(()=>{const ds$4=(ds$5)=>{const ds$6=H.e(ds$5);if(ds$6.t===0){return H.n(0);}const ds$7=ds$6.a[0];const ds$8=ds$6.a[1];const wild$9=H.e(ds$7);const k$10=wild$9.a[0];const v$11=wild$9.a[1];return H.c(1,[H.c(5,[H.c(1,[H.t(()=>H.a1(H.e(dWire$1).toWire,k$10)),H.c(1,[H.t(()=>H.a1(H.e(dWire$2).toWire,v$11)),H.n(0)])])]),H.t(()=>H.a1(ds$4,ds$8))]);};return H.a1(ds$4,H.t(()=>H.a1(H.M$toAscList,m$3)));})())]);};
+  H.L$LynWire$$ctoWires = H.t(()=>H.a2(H.B$$,(ds$0)=>H.c(4,[H.e(ds$0)]),H.T$pack));
+  H.L$LynWire$$ctoWires$1 = (dWire$0)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a1(H.L$$fWireMaybe,dWire$0)));
+  H.L$LynWire$$ctoWires$10 = (dOrd$0,dWire$1,dWire$2)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a(H.L$$fWireMap,[dOrd$0,dWire$1,dWire$2])));
+  H.L$LynWire$$ctoWires$11 = (dWire$0,dWire$1)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a2(H.L$$fWireEither,dWire$0,dWire$1)));
+  H.L$LynWire$$ctoWires$12 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireText));
+  H.L$LynWire$$ctoWires$13 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireBool));
+  H.L$LynWire$$ctoWires$14 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireDouble));
+  H.L$LynWire$$ctoWires$15 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireInteger));
+  H.L$LynWire$$ctoWires$16 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireInt));
+  H.L$LynWire$$ctoWires$17 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireInt64));
+  H.L$LynWire$$ctoWires$2 = (dWire$0)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a1(H.L$$fWireNonEmpty,dWire$0)));
+  H.L$LynWire$$ctoWires$3 = (dWire$0)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a1(H.L$$fWireList,dWire$0)));
+  H.L$LynWire$$ctoWires$4 = (dOrd$0,dWire$1)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a2(H.L$$fWireSet,dOrd$0,dWire$1)));
+  H.L$LynWire$$ctoWires$5 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireJson));
+  H.L$LynWire$$ctoWires$6 = H.t(()=>H.a1(H.L$$dmtoWires,H.L$$fWireUnit));
+  H.L$LynWire$$ctoWires$7 = (dWire$0,dWire$1,dWire$2,dWire$3)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a(H.L$$fWireTuple4,[dWire$0,dWire$1,dWire$2,dWire$3])));
+  H.L$LynWire$$ctoWires$8 = (dWire$0,dWire$1,dWire$2)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a(H.L$$fWireTuple3,[dWire$0,dWire$1,dWire$2])));
+  H.L$LynWire$$ctoWires$9 = (dWire$0,dWire$1)=>H.a1(H.L$$dmtoWires,H.t(()=>H.a2(H.L$$fWireTuple2,dWire$0,dWire$1)));
+  H.L$around = (ds$0)=>{const wild$1=H.e(ds$0);const ds$5=wild$1.a[3];return ds$5;};
+  H.L$attr = (dToAttr$0,n$1,v$2)=>H.c(0,[H.e(n$1),H.t(()=>H.a1(dToAttr$0,v$2))]);
+  H.L$block = (dToHtml$0,n$1,d$2)=>{return H.c(5,[H.e(n$1),H.t(()=>(()=>{const wild$3=H.e(d$2);const dynProps$4=wild$3.a[0];return H.c(0,[dynProps$4,H.t(()=>H.a1(H.e(dToHtml$0).toHtml,H.t(()=>H.a1(H.L$dynValue,d$2))))]);})())]);};
+  H.L$bound = (dToAttr$0,n$1,name$2,d$3)=>{return H.c(2,[H.e(n$1),H.e(name$2),H.t(()=>(()=>{const wild$4=H.e(d$3);const dynProps$5=wild$4.a[0];return H.c(0,[dynProps$5,H.t(()=>H.a1(dToAttr$0,H.t(()=>H.a1(H.L$dynValue,d$3))))]);})())]);};
+  H.L$call = (dAsks$0,dWire$1,ds$2)=>H.L$inBrowser;
+  H.L$cap = (dWire$0)=>H.a2(H.L$capIf,dWire$0,true);
+  H.L$capIf = (dWire$0,may$1,k$2,a$3,d$4)=>H.c(0,[H.t(()=>H.a2(H.B$$2b_$2b_,H.t(()=>(H.e(may$1)?H.c(1,[H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"k",H.t(()=>H.a1(H.T$pack,H.t(()=>H.a1(H.e(H.B$$fShowInt).show,k$2)))))),H.t(()=>H.a1(H.e(dWire$0).toWire,a$3))]),H.n(0)]):H.n(0))),H.t(()=>H.a1(H.L$dynProps,d$4)))),H.t(()=>H.a2(H.L$dynValue,d$4,a$3))]);
+  H.L$capState = (dWire$0,ds$1,s$2,d$3)=>H.c(0,[H.t(()=>H.a1(H.L$dynProps,d$3)),H.t(()=>H.a2(H.L$dynValue,d$3,s$2))]);
+  H.L$chosen = (ds$0)=>{const wild$1=H.e(ds$0);const ds$4=wild$1.a[2];return ds$4;};
+  H.L$component = (name$0,guarded$1,stateful$2,act$3)=>H.a1(H.e(H.L$$fApplicativeServer).pure,H.t(()=>H.c(6,[H.e(H.a1(H.T$pack,name$0)),H.e(guarded$1),H.e(stateful$2),act$3])));
+  H.L$context = (dWire$0,ds$1,ds$2)=>H.a1(H.L$onlyInMarkup,H.s("context"));
+  H.L$dyn = (ds$0)=>H.c(0,[H.n(0),ds$0]);
+  H.L$dynProps = (ds$0)=>{const wild$1=H.e(ds$0);const ds$2=wild$1.a[0];return ds$2;};
+  H.L$dynValue = (ds$0)=>{const wild$1=H.e(ds$0);const ds$3=wild$1.a[1];return ds$3;};
+  H.L$el = (ds$0,ds$1,ds$2,ds$3)=>H.c(4,[H.e(ds$0),H.e(ds$1),ds$2,ds$3]);
+  H.L$embed = (ds$0)=>H.c(8,[ds$0]);
+  H.L$escape = (t$0)=>{if(H.e(H.a2(H.T$any,(c$1)=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$1,38)),H.t(()=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$1,60)),H.t(()=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$1,62)),H.t(()=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$1,34)),H.t(()=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$1,39)),H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$1,0))))))))))),t$0))){return H.a2(H.T$concatMap,(ds$2)=>{const wild$3=H.e(ds$2);const ds$4=wild$3;const ds$5=H.e(ds$4);if(ds$5===0){return "�";}if(ds$5===34){return "&quot;";}if(ds$5===38){return "&amp;";}if(ds$5===39){return "&#39;";}if(ds$5===60){return "&lt;";}if(ds$5===62){return "&gt;";}return H.a1(H.T$singleton,ds$2);},t$0);}return t$0;};
+  H.L$field = (k$0,ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===6){const kvs$3=wild$2.a[0];return H.a(H.B$lookup,[H.T$$fEqText,k$0,kvs$3]);}return H.n(0);};
+  H.L$flat = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return H.n(0);}if(wild$1.t===3){const hs$2=wild$1.a[0];return H.a(H.B$concatMap,[H.B$$fFoldableList,H.L$flat,hs$2]);}return H.c(1,[ds$0,H.n(0)]);};
+  H.L$frame = (ds$0)=>{const wild$1=H.e(ds$0);const ds$2=wild$1.a[0];return ds$2;};
+  H.L$frameLive = (ds$0)=>{const wild$1=H.e(ds$0);const ds$5=wild$1.a[3];return ds$5;};
+  H.L$frameLives = (ds$0)=>{const wild$1=H.e(ds$0);const ds$6=wild$1.a[4];return ds$6;};
+  H.L$frameName = (ds$0)=>{const wild$1=H.e(ds$0);const ds$2=wild$1.a[0];return ds$2;};
+  H.L$frameProps = (ds$0)=>{const wild$1=H.e(ds$0);const ds$4=wild$1.a[2];return ds$4;};
+  H.L$frameState = (ds$0)=>{const wild$1=H.e(ds$0);const ds$3=wild$1.a[1];return ds$3;};
+  H.L$hole = H.t(()=>(d=>H.e(d).toHtml));
+  H.L$inBlock = (ds$0)=>{const wild$1=H.e(ds$0);const ds$3=wild$1.a[1];return ds$3;};
+  H.L$isVoid = (t$0)=>H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,t$0,H.c(1,["area",H.c(1,["base",H.c(1,["br",H.c(1,["col",H.c(1,["embed",H.c(1,["hr",H.c(1,["img",H.c(1,["input",H.c(1,["link",H.c(1,["meta",H.c(1,["param",H.c(1,["source",H.c(1,["track",H.c(1,["wbr",H.n(0)])])])])])])])])])])])])])])]);
+  H.L$jsonNumber = (d$0)=>{const r$1=H.t(()=>H.a2(H.e(H.B$$fRealFracDouble).truncate,H.B$$fIntegralInteger,d$0));if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a1(H.e(H.B$$fRealFloatDouble).isNaN,d$0)),H.t(()=>H.a1(H.e(H.B$$fRealFloatDouble).isInfinite,d$0))))){return H.s("null");}if(H.e(H.a2(H.e(H.B$$fEqDouble).$3d_$3d_,d$0,0))){return H.s("0");}const fail$3=(ds$2)=>H.a1(H.e(H.B$$fShowDouble).show,d$0);if(H.e(H.a2(H.e(H.B$$fOrdDouble).$3c_,H.t(()=>H.a1(H.e(H.B$$fNumDouble).abs,d$0)),9.007199254740992e15))){if(H.e(H.a2(H.e(H.B$$fEqDouble).$3d_$3d_,d$0,H.t(()=>H.a1(H.e(H.B$$fNumDouble).fromInteger,r$1))))){return H.a1(H.e(H.B$$fShowInteger).show,r$1);}return H.a1(fail$3,H.n(0));}return H.a1(fail$3,H.n(0));};
+  H.L$keyed = (dToAttr$0)=>H.a2(H.B$$,(ds$1)=>H.c(1,[ds$1]),H.t(()=>dToAttr$0));
+  H.L$live = (dWire$0,ds$1,ds$2)=>H.a1(H.L$onlyInMarkup,H.s("live"));
+  H.L$liveFrom = (dWire$0,ds$1,ds$2)=>H.a1(H.L$onlyInMarkup,H.s("liveFrom"));
+  H.L$on = (dToHandler$0,n$1,h$2)=>H.c(3,[H.e(0),H.e(n$1),H.t(()=>H.a1(H.L$dyn,H.t(()=>H.a1(dToHandler$0,h$2))))]);
+  H.L$onAt = (dToHandler$0,n$1,name$2,d$3)=>{return H.c(3,[H.e(n$1),H.e(name$2),H.t(()=>(()=>{const wild$4=H.e(d$3);const dynProps$5=wild$4.a[0];return H.c(0,[dynProps$5,H.t(()=>H.a1(dToHandler$0,H.t(()=>H.a1(H.L$dynValue,d$3))))]);})())]);};
+  H.L$onlyInMarkup = H.t(()=>(()=>{const dIP$0=null;return (what$1)=>H.a2(H.B$error,null,H.t(()=>H.a2(H.B$$2b_$2b_,what$1,H.s(" is used where the compiler of Lyn doesn't see it: it belongs into a component of a .lynh file"))));})());
+  H.L$outer = (ds$0)=>H.c(7,[ds$0]);
+  H.L$plainText = H.t(()=>H.a2(H.B$$,H.T$concat,H.t(()=>H.a1(H.B$map,H.t(()=>(()=>{const go$0=(p1_1)=>{for(;;){const ds$2=p1_1;const wild$3=H.e(ds$2);if(wild$3.t===1){const t$4=wild$3.a[0];return t$4;}if(wild$3.t===3){const hs$5=wild$3.a[0];return H.a1(H.L$plainText,hs$5);}if(wild$3.t===4){const ks$9=wild$3.a[3];return H.a1(H.L$plainText,ks$9);}if(wild$3.t===5){const d$11=wild$3.a[1];const q12_1=H.t(()=>H.a1(H.L$dynValue,d$11));p1_1=q12_1;continue;}if(wild$3.t===7){const h$13=wild$3.a[0];const q14_1=h$13;p1_1=q14_1;continue;}return "";}};return go$0;})())))));
+  H.L$readText = (dRead$0)=>H.a2(H.B$$,H.t(()=>H.a1(H.B$readMaybe,dRead$0)),H.T$unpack);
+  H.L$renderAttr = (name$0,v$1)=>{const put$3=(eta$2)=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," ",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,name$0,H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"=\"",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,H.t(()=>H.a1(H.L$escape,eta$2)),"\"")))))));const lower$4=H.t(()=>H.a1(H.T$toLower,name$0));if(H.e(H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,lower$4,H.c(1,["disabled",H.c(1,["checked",H.c(1,["selected",H.c(1,["readonly",H.c(1,["required",H.c(1,["multiple",H.c(1,["hidden",H.c(1,["open",H.c(1,["autofocus",H.c(1,["novalidate",H.n(0)])])])])])])])])])])]))){if(H.e((()=>{const wild$5=H.e(v$1);if(wild$5.t===0){const t$6=wild$5.a[0];return H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.T$$fEqText).$2f_$3d_,t$6,H.t(()=>""))),H.t(()=>H.a2(H.e(H.T$$fEqText).$2f_$3d_,t$6,"0")));}if(wild$5.t===1){const b$7=wild$5.a[0];return b$7;}return false;})())){return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," ",name$0);}return "";}if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.T$isPrefixOf,"on",lower$4)),H.t(()=>H.a2(H.e(H.T$$fEqText).$3d_$3d_,lower$4,"srcdoc"))))){return "";}const fail$14=(ds$8)=>{const wild$9=H.e(v$1);if(wild$9.t===0){const ds$10=wild$9.a[0];const fail$12=(ds$11)=>{if(H.e(H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,lower$4,H.c(1,["href",H.c(1,["xlink:href",H.c(1,["src",H.c(1,["action",H.c(1,["formaction",H.c(1,["poster",H.c(1,["cite",H.c(1,["srcset",H.c(1,["data",H.c(1,["ping",H.n(0)])])])])])])])])])])]))){return H.a1(put$3,H.t(()=>H.a2(H.L$safeUrl,lower$4,ds$10)));}return H.a1(put$3,ds$10);};if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,ds$10,H.t(()=>"")))){if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,lower$4,"class"))){return "";}return H.a1(fail$12,H.n(0));}return H.a1(fail$12,H.n(0));}if(wild$9.t===1){const ds$13=wild$9.a[0];if(H.e(ds$13)){if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,lower$4,"value"))){return H.a1(put$3,"1");}return H.a1(put$3,H.t(()=>""));}return "";}return "";};const wild$15=H.e(v$1);if(wild$15.t===1){const b$16=wild$15.a[0];if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,lower$4,H.c(1,["draggable",H.c(1,["spellcheck",H.c(1,["contenteditable",H.n(0)])])])])),H.t(()=>H.a2(H.T$isPrefixOf,"aria-",lower$4))))){return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_," ",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,name$0,H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"=\"",H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,H.t(()=>(H.e(b$16)?"true":"false")),"\"")))))));}return H.a1(fail$14,H.n(0));}return H.a1(fail$14,H.n(0));};
+  H.L$require = (ok$0,s$1,m$2)=>H.a(H.B$unless,[H.L$$fApplicativeServer,ok$0,H.t(()=>H.a2(H.L$fail$q,s$1,m$2))]);
+  H.L$runServer = (ds$0)=>ds$0;
+  H.L$safeInt = (n$0)=>{if(H.e(H.a2(H.e(H.B$$fOrdInteger).$3c_$3d_,H.t(()=>H.a1(H.e(H.B$$fNumInteger).abs,n$0)),9007199254740991))){return H.c(2,[H.e(n$0)]);}return H.c(4,[H.e(H.a1(H.T$pack,H.t(()=>H.a1(H.e(H.B$$fShowInteger).show,n$0))))]);};
+  H.L$safeUrl = (name$0,url$1)=>{const space$3=(c$2)=>H.a(H.e(H.B$$fFoldableList).elem,[H.B$$fEqChar,c$2,H.s(" \u0009\n\u000c\u000d")]);const bare$10=H.t(()=>H.a2(H.T$filter,H.t(()=>(()=>{const v$4=H.t(()=>H.a2(H.B$notElem,H.B$$fFoldableList,H.B$$fEqChar));const v$5=H.s("\u0009\n\u000d");return (v$6)=>H.a2(v$4,v$6,v$5);})()),H.t(()=>H.a2(H.T$dropWhile,H.t(()=>(()=>{const v$7=H.t(()=>H.e(H.B$$fOrdChar).$3c_$3d_);const v$8=32;return (v$9)=>H.a2(v$7,v$9,v$8);})()),url$1))));if(H.e(H.a2(H.e(H.T$$fEqText).$3d_$3d_,name$0,"srcset"))){if(H.e(H.a(H.B$all,[H.B$$fFoldableList,(c$11)=>{const u$12=H.t(()=>H.a2(H.T$takeWhile,H.t(()=>H.a2(H.B$$,H.B$not,space$3)),H.t(()=>H.a2(H.T$dropWhile,space$3,c$11))));return H.a2(H.e(H.T$$fEqText).$3d_$3d_,H.t(()=>H.a2(H.L$safeUrl,"src",u$12)),u$12);},H.t(()=>H.a(H.T$splitOn,[null,",",url$1]))]))){return url$1;}return "about:blank";}const fail$14=(ds$13)=>url$1;const wild$15=H.e(H.a1(H.T$uncons,bare$10));if(wild$15.t===1){const ds$16=wild$15.a[0];const wild$17=H.e(ds$16);const c$18=wild$17.a[0];if(H.e(H.a2(H.e(H.B$$fOrdChar).$3c_,c$18,128))){if(H.e(H.a1(H.B$isAlpha,c$18))){const wild$21=H.e(H.a2(H.T$span,(x$20)=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.B$$fOrdChar).$3c_,x$20,128)),H.t(()=>H.a1(H.B$isAlphaNum,x$20)))),H.t(()=>H.a(H.e(H.B$$fFoldableList).elem,[H.B$$fEqChar,x$20,H.s("+.-")]))),bare$10));const scheme$22=wild$21.a[0];const rest$23=wild$21.a[1];if(H.e(H.a2(H.T$isPrefixOf,":",rest$23))){const s$24=H.t(()=>H.a1(H.T$toLower,scheme$22));if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,s$24,H.c(1,["http",H.c(1,["https",H.c(1,["mailto",H.c(1,["tel",H.c(1,["sms",H.c(1,["blob",H.n(0)])])])])])])])),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a2(H.e(H.T$$fEqText).$3d_$3d_,s$24,"data")),H.t(()=>H.a2(H.B$$26_$26_,H.t(()=>H.a(H.e(H.B$$fFoldableList).elem,[H.T$$fEqText,name$0,H.c(1,["src",H.c(1,["poster",H.c(1,["srcset",H.n(0)])])])])),H.t(()=>H.a2(H.T$isPrefixOf,"data:image/",H.t(()=>H.a1(H.T$toLower,bare$10))))))))))){return url$1;}return "about:blank";}return H.a1(fail$14,H.n(0));}return H.a1(fail$14,H.n(0));}return H.a1(fail$14,H.n(0));}return H.a1(fail$14,H.n(0));};
+  H.L$sattr = (n$0,v$1)=>H.c(0,[H.e(n$0),H.t(()=>H.c(0,[H.e(v$1)]))]);
+  H.L$showNumber = (d$0)=>{if(H.e(H.a1(H.e(H.B$$fRealFloatDouble).isNaN,d$0))){return "NaN";}if(H.e(H.a1(H.e(H.B$$fRealFloatDouble).isInfinite,d$0))){if(H.e(H.a2(H.e(H.B$$fOrdDouble).$3e_,d$0,0))){return "Infinity";}return "-Infinity";}if(H.e(H.a2(H.e(H.B$$fEqDouble).$3d_$3d_,d$0,0))){return "0";}if(H.e(H.a2(H.e(H.B$$fOrdDouble).$3c_,d$0,0))){return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"-",H.t(()=>H.a1(H.L$showNumber,H.t(()=>H.a1(H.e(H.B$$fNumDouble).negate,d$0)))));}const ds$31=H.t(()=>(()=>{const ds$4=H.t(()=>H.a2(H.B$break,H.t(()=>(()=>{const v$1=H.t(()=>H.e(H.B$$fEqChar).$3d_$3d_);const v$2=101;return (v$3)=>H.a2(v$1,v$3,v$2);})()),H.t(()=>H.a1(H.e(H.B$$fShowDouble).show,d$0))));const ex$8=H.t(()=>(()=>{const wild$5=H.e(ds$4);const ex$7=wild$5.a[1];return ex$7;})());const ds$15=H.t(()=>H.a2(H.B$break,H.t(()=>(()=>{const v$9=H.t(()=>H.e(H.B$$fEqChar).$3d_$3d_);const v$10=46;return (v$11)=>H.a2(v$9,v$11,v$10);})()),H.t(()=>(()=>{const wild$12=H.e(ds$4);const m$13=wild$12.a[0];return m$13;})())));const a$19=H.t(()=>(()=>{const wild$16=H.e(ds$15);const a$17=wild$16.a[0];return a$17;})());const raw$23=H.t(()=>H.a2(H.B$$2b_$2b_,a$19,H.t(()=>H.a2(H.B$drop,1,H.t(()=>(()=>{const wild$20=H.e(ds$15);const b$22=wild$20.a[1];return b$22;})())))));const lead$27=H.t(()=>H.a1(H.e(H.B$$fFoldableList).length,H.t(()=>H.a2(H.B$takeWhile,H.t(()=>(()=>{const v$24=H.t(()=>H.e(H.B$$fEqChar).$3d_$3d_);const v$25=48;return (v$26)=>H.a2(v$24,v$26,v$25);})()),raw$23))));return H.c(0,[H.t(()=>H.a1(H.B$reverse,H.t(()=>H.a2(H.B$dropWhile,H.t(()=>(()=>{const v$28=H.t(()=>H.e(H.B$$fEqChar).$3d_$3d_);const v$29=48;return (v$30)=>H.a2(v$28,v$30,v$29);})()),H.t(()=>H.a1(H.B$reverse,H.t(()=>H.a2(H.B$drop,lead$27,raw$23)))))))),H.t(()=>H.a2(H.e(H.B$$fNumInt).$2b_,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,H.t(()=>H.a1(H.e(H.B$$fFoldableList).length,a$19)),lead$27)),H.t(()=>(H.e(H.a1(H.e(H.B$$fFoldableList).null,ex$8))?0:H.a2(H.B$read,H.B$$fReadInt,H.t(()=>H.a2(H.B$drop,1,ex$8)))))))]);})());const ds$35=H.t(()=>(()=>{const wild$32=H.e(ds$31);const ds$33=wild$32.a[0];return ds$33;})());const e$39=H.t(()=>(()=>{const wild$36=H.e(ds$31);const e$38=wild$36.a[1];return e$38;})());const n$40=H.t(()=>H.a1(H.e(H.B$$fFoldableList).length,ds$35));return H.a1(H.T$pack,H.t(()=>(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,e$39,21)),H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3c_,e$39,H.t(()=>H.a1(H.e(H.B$$fNumInt).negate,5))))))?H.a2(H.B$$2b_$2b_,H.t(()=>H.a2(H.B$take,1,ds$35)),H.t(()=>H.a2(H.B$$2b_$2b_,H.t(()=>(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_,n$40,1))?H.a2(H.B$$2b_$2b_,H.s("."),H.t(()=>H.a2(H.B$drop,1,ds$35))):H.n(0))),H.t(()=>H.a2(H.B$$2b_$2b_,H.s("e"),H.t(()=>H.a2(H.B$$2b_$2b_,H.t(()=>(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_,e$39,0))?H.s("+"):H.s("-"))),H.t(()=>H.a1(H.e(H.B$$fShowInt).show,H.t(()=>H.a1(H.e(H.B$$fNumInt).abs,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,e$39,1))))))))))))):(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,e$39,0))?H.a2(H.B$$2b_$2b_,H.s("0."),H.t(()=>H.a2(H.B$$2b_$2b_,H.t(()=>H.a2(H.B$replicate,H.t(()=>H.a1(H.e(H.B$$fNumInt).negate,e$39)),48)),ds$35))):(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,n$40,e$39))?H.a2(H.B$$2b_$2b_,ds$35,H.t(()=>H.a2(H.B$replicate,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,e$39,n$40)),48))):H.a2(H.B$$2b_$2b_,H.t(()=>H.a2(H.B$take,e$39,ds$35)),H.t(()=>H.a2(H.B$$2b_$2b_,H.s("."),H.t(()=>H.a2(H.B$drop,e$39,ds$35))))))))));};
+  H.L$snake = H.t(()=>H.a1(H.T$concatMap,(c$0)=>{if(H.e(H.a1(H.B$isUpper,c$0))){return H.a1(H.T$pack,H.c(1,[95,H.c(1,[H.t(()=>H.a1(H.B$toLower,c$0)),H.n(0)])]));}return H.a1(H.T$singleton,c$0);}));
+  H.L$state = (dWire$0,ds$1)=>H.a1(H.L$onlyInMarkup,H.s("state"));
+  H.L$stateName = (ds$0)=>{const wild$1=H.e(ds$0);const ds$2=wild$1.a[0];return ds$2;};
+  H.L$stateValue = (ds$0)=>{const wild$1=H.e(ds$0);const ds$3=wild$1.a[1];return ds$3;};
+  H.L$tshow = (dShow$0)=>H.a2(H.B$$,H.T$pack,H.t(()=>H.e(dShow$0).show));
+  H.L$txt = (ds$0)=>H.c(1,[H.e(ds$0)]);
+  H.L$unsafeHtml = (ds$0)=>H.c(2,[H.e(ds$0)]);
+  H.L$valueText = (ds$0)=>{const fail$2=(ds$1)=>"";const wild$3=H.e(ds$0);if(wild$3.t===0){const t$4=wild$3.a[0];return t$4;}if(wild$3.t===1){const ds$5=wild$3.a[0];if(H.e(ds$5)){return "1";}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));};
+  H.L$what = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return "nothing";}if(wild$1.t===1){return "true or false";}if(wild$1.t===2){return "a number";}if(wild$1.t===3){return "a number";}if(wild$1.t===4){const t$5=wild$1.a[0];return H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"the text ",H.t(()=>H.a2(H.T$take,40,H.t(()=>H.a1(H.L$encodeText,H.t(()=>H.c(4,[H.e(t$5)])))))));}if(wild$1.t===5){return "a list";}return "an object";};
+  H.L$wholeNumber = (ds$0)=>{const fail$2=(ds$1)=>H.c(0,[H.t(()=>H.a2(H.e(H.T$$fSemigroupText).$3c_$3e_,"a whole number is needed, not ",H.t(()=>H.a1(H.L$what,ds$0))))]);const wild$3=H.e(ds$0);if(wild$3.t===2){const n$4=wild$3.a[0];return H.c(1,[n$4]);}if(wild$3.t===3){const d$5=wild$3.a[0];if(H.e(H.a2(H.e(H.B$$fEqDouble).$3d_$3d_,d$5,H.t(()=>H.a1(H.e(H.B$$fNumDouble).fromInteger,H.t(()=>H.a2(H.e(H.B$$fRealFracDouble).truncate,H.B$$fIntegralInteger,d$5))))))){return H.c(1,[H.t(()=>H.a2(H.e(H.B$$fRealFracDouble).truncate,H.B$$fIntegralInteger,d$5))]);}return H.a1(fail$2,H.n(0));}if(wild$3.t===4){const t$6=wild$3.a[0];const wild$10=H.e(H.a2(H.T$span,H.t(()=>(()=>{const v$7=H.t(()=>H.e(H.B$$fEqChar).$3d_$3d_);const v$8=45;return (v$9)=>H.a2(v$7,v$9,v$8);})()),H.t(()=>H.a1(H.T$strip,t$6))));const s$11=wild$10.a[0];const ds$12=wild$10.a[1];if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,H.t(()=>H.a1(H.T$length,s$11)),1))){if(H.e(H.a1(H.B$not,H.t(()=>H.a1(H.T$null,ds$12))))){if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,H.t(()=>H.a1(H.T$length,ds$12)),400))){if(H.e(H.a2(H.T$all,H.B$isDigit,ds$12))){const wild$13=H.e(H.a2(H.T$decimal,H.B$$fIntegralInteger,ds$12));if(wild$13.t===1){const ds$14=wild$13.a[0];const wild$15=H.e(ds$14);const n$16=wild$15.a[0];return H.c(1,[H.t(()=>(H.e(H.a1(H.T$null,s$11))?n$16:H.a1(H.e(H.B$$fNumInteger).negate,n$16)))]);}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));}return H.a1(fail$2,H.n(0));};
+  H.L$wire = H.t(()=>(d=>H.e(d).toWire));
+  H.L$wireText = (dWire$0)=>H.a2(H.B$$,H.L$encodeText,H.t(()=>H.e(dWire$0).toWire));
+  H.L$ws = (c$0)=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$0,32)),H.t(()=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$0,10)),H.t(()=>H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$0,9)),H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,c$0,13)))))));
+  H.M$$21_ = (dOrd$0)=>{const dIP$1=null;return (m$2,k$3)=>H.a2(H.B$fromMaybe,H.t(()=>H.a2(H.B$error,null,H.s("Map.!: given key is not an element in the map"))),H.t(()=>H.a(H.M$lookup,[dOrd$0,k$3,m$2])));};
+  H.M$$21_$3f_ = (dOrd$0,m$1,k$2)=>H.a(H.M$lookup,[dOrd$0,k$2,m$1]);
+  H.M$$5c_$5c_ = H.t(()=>H.M$difference);
+  H.M$$fEqMap = (dEq$0,dEq$1)=>({$3d_$3d_:H.t(()=>H.a2(H.M$LynRtMap$$c$3d_$3d_,dEq$0,dEq$1)),$2f_$3d_:H.t(()=>H.a2(H.M$LynRtMap$$c$2f_$3d_,dEq$0,dEq$1))});
+  H.M$$fFoldableMap = H.t(()=>({fold:H.M$LynRtMap$$cfold,foldMap:H.M$LynRtMap$$cfoldMap$1,foldMap$q:H.M$LynRtMap$$cfoldMap,foldr:H.M$LynRtMap$$cfoldr,foldr$q:H.M$LynRtMap$$cfoldr$1,foldl:H.M$LynRtMap$$cfoldl$1,foldl$q:H.M$LynRtMap$$cfoldl,foldr1:H.M$LynRtMap$$cfoldr1,foldl1:H.M$LynRtMap$$cfoldl1,toList:H.M$LynRtMap$$ctoList,null:H.M$LynRtMap$$cnull,length:H.M$LynRtMap$$clength,elem:H.M$LynRtMap$$celem,maximum:H.M$LynRtMap$$cmaximum,minimum:H.M$LynRtMap$$cminimum,sum:H.M$LynRtMap$$csum,product:H.M$LynRtMap$$cproduct}));
+  H.M$$fFunctorMap = H.t(()=>({fmap:H.M$LynRtMap$$cfmap,$3c_$:H.M$LynRtMap$$c$3c_$}));
+  H.M$$fMonoidMap = (dOrd$0)=>({$p1Monoid:H.t(()=>H.a1(H.M$$fSemigroupMap,dOrd$0)),mempty:H.t(()=>H.a1(H.M$LynRtMap$$cmempty,dOrd$0)),mappend:H.t(()=>H.a1(H.M$LynRtMap$$cmappend,dOrd$0)),mconcat:H.t(()=>H.a1(H.M$LynRtMap$$cmconcat,dOrd$0))});
+  H.M$$fOrdMap = (dOrd$0,dOrd$1)=>({$p1Ord:H.t(()=>H.a2(H.M$LynRtMap$$cp1Ord,dOrd$0,dOrd$1)),compare:H.t(()=>H.a2(H.M$LynRtMap$$ccompare,dOrd$0,dOrd$1)),$3c_:H.t(()=>H.a2(H.M$LynRtMap$$c$3c_,dOrd$0,dOrd$1)),$3c_$3d_:H.t(()=>H.a2(H.M$LynRtMap$$c$3c_$3d_,dOrd$0,dOrd$1)),$3e_:H.t(()=>H.a2(H.M$LynRtMap$$c$3e_,dOrd$0,dOrd$1)),$3e_$3d_:H.t(()=>H.a2(H.M$LynRtMap$$c$3e_$3d_,dOrd$0,dOrd$1)),max:H.t(()=>H.a2(H.M$LynRtMap$$cmax,dOrd$0,dOrd$1)),min:H.t(()=>H.a2(H.M$LynRtMap$$cmin,dOrd$0,dOrd$1))});
+  H.M$$fSemigroupMap = (dOrd$0)=>({$3c_$3e_:H.t(()=>H.a1(H.M$union,dOrd$0)),sconcat:H.t(()=>H.a1(H.M$LynRtMap$$csconcat,dOrd$0)),stimes:H.t(()=>H.a1(H.M$LynRtMap$$cstimes,dOrd$0))});
+  H.M$$fShowMap = (dShow$0,dShow$1)=>({showsPrec:H.t(()=>H.a2(H.M$LynRtMap$$cshowsPrec,dShow$0,dShow$1)),show:H.t(()=>H.a2(H.M$LynRtMap$$cshow,dShow$0,dShow$1)),showList:H.t(()=>H.a2(H.M$LynRtMap$$cshowList,dShow$0,dShow$1))});
+  H.M$$fTraversableMap = H.t(()=>({$p1Traversable:H.M$$fFunctorMap,$p2Traversable:H.M$$fFoldableMap,traverse:H.M$LynRtMap$$ctraverse,sequenceA:H.M$LynRtMap$$csequenceA,mapM:H.M$LynRtMap$$cmapM,sequence:H.M$LynRtMap$$csequence}));
+  H.M$LynRtMap$$c$2f_$3d_ = (dEq$0,dEq$1)=>{const dEq$2=H.t(()=>H.a2(H.M$$fEqMap,dEq$0,dEq$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dEq$2).$3d_$3d_,x$3,y$4))){return false;}return true;};};
+  H.M$LynRtMap$$c$3c_ = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.M$$fOrdMap,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,y$4,x$3))){return false;}return true;};};
+  H.M$LynRtMap$$c$3c_$ = (eta$0)=>H.a1(H.e(H.M$$fFunctorMap).fmap,(ds$1)=>eta$0);
+  H.M$LynRtMap$$c$3c_$3d_ = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.M$$fOrdMap,dOrd$0,dOrd$1));return (x$3,y$4)=>{const wild$5=H.e(H.a2(H.e(dOrd$2).compare,x$3,y$4));if(wild$5.t===2){return false;}return true;};};
+  H.M$LynRtMap$$c$3d_$3d_ = (dEq$0,dEq$1)=>{const dEq$2=H.t(()=>H.a2(H.B$$fEqTuple2,dEq$0,dEq$1));const dEq$3=H.t(()=>H.a1(H.B$$fEqList,dEq$2));return (ds$4,ds$5)=>H.a2(H.e(dEq$3).$3d_$3d_,ds$4,ds$5);};
+  H.M$LynRtMap$$c$3e_ = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.M$$fOrdMap,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,x$3,y$4))){return false;}return true;};};
+  H.M$LynRtMap$$c$3e_$3d_ = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.M$$fOrdMap,dOrd$0,dOrd$1));return (x$3,y$4)=>H.a2(H.e(dOrd$2).$3c_$3d_,y$4,x$3);};
+  H.M$LynRtMap$$ccompare = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.B$$fOrdTuple2,dOrd$0,dOrd$1));const dOrd$3=H.t(()=>H.a1(H.B$$fOrdList,dOrd$2));return (ds$4,ds$5)=>H.a2(H.e(dOrd$3).compare,ds$4,ds$5);};
+  H.M$LynRtMap$$celem = (dEq$0)=>H.a2((dFoldable$1,dEq$2,eta$3)=>H.a2(H.e(dFoldable$1).foldMap,H.B$$fMonoidAny,H.t(()=>H.a1(H.e(dEq$2).$3d_$3d_,eta$3))),H.M$$fFoldableMap,dEq$0);
+  H.M$LynRtMap$$cfmap = (f$0,ds$1)=>{const ds$2=(ds$3)=>{const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const wild$7=H.e(ds$5);const k$8=wild$7.a[0];const a$9=wild$7.a[1];return H.c(1,[H.c(0,[k$8,H.t(()=>H.a1(f$0,a$9))]),H.t(()=>H.a1(ds$2,ds$6))]);};return H.a1(ds$2,ds$1);};
+  H.M$LynRtMap$$cfold = (dMonoid$0)=>H.a2(H.e(H.M$$fFoldableMap).foldMap,dMonoid$0,H.B$id);
+  H.M$LynRtMap$$cfoldMap = (dMonoid$0,eta$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$0).$p1Monoid);return H.a2(H.e(H.M$$fFoldableMap).foldl$q,(acc$3,a1$4)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,acc$3,H.t(()=>H.a1(eta$1,a1$4))),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.M$LynRtMap$$cfoldMap$1 = (dMonoid$0,f$1)=>{return H.a2(H.e(H.M$$fFoldableMap).foldr,H.t(()=>(()=>{const f1$2=H.t(()=>H.e(dMonoid$0).mappend);return (x$3)=>H.a1(f1$2,H.t(()=>H.a1(f$1,x$3)));})()),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.M$LynRtMap$$cfoldl = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.M$$fFoldableMap).foldr,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds1$4,H.t(()=>H.a2(f$0,z$6,ds$3)));},H.B$id,xs$2,z0$1]);};
+  H.M$LynRtMap$$cfoldl$1 = (eta$0,eta1$1,eta2$2)=>H.a(H.e(H.M$$fFoldableMap).foldMap,[H.t(()=>H.a1(H.B$$fMonoidDual,H.B$$fMonoidEndo)),(x$3,y$4)=>H.a2(eta$0,y$4,x$3),eta2$2,eta1$1]);
+  H.M$LynRtMap$$cfoldl1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.M$$fFoldableMap).foldl,[(m$2,y$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$2);if(wild$4.t===0){return y$3;}const x$5=wild$4.a[0];return H.a2(f$0,x$5,y$3);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldl1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.M$LynRtMap$$cfoldr = (f$0,z$1,ds$2)=>{return H.a(H.e(H.B$$fFoldableList).foldr,[(ds$3,r$4)=>{const wild$5=H.e(ds$3);const a$7=wild$5.a[1];return H.a2(f$0,a$7,r$4);},z$1,ds$2]);};
+  H.M$LynRtMap$$cfoldr$1 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.M$$fFoldableMap).foldl,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds$3,H.t(()=>H.a2(f$0,ds1$4,z$6)));},H.B$id,xs$2,z0$1]);};
+  H.M$LynRtMap$$cfoldr1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.M$$fFoldableMap).foldr,[(x$2,m$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$3);if(wild$4.t===0){return x$2;}const y$5=wild$4.a[0];return H.a2(f$0,x$2,y$5);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldr1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.M$LynRtMap$$clength = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).length,ds$0);
+  H.M$LynRtMap$$cmapM = (dMonad$0)=>H.a1(H.e(H.M$$fTraversableMap).traverse,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.M$LynRtMap$$cmappend = (dOrd$0)=>H.e(H.e(H.a1(H.M$$fMonoidMap,dOrd$0)).$p1Monoid).$3c_$3e_;
+  H.M$LynRtMap$$cmax = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.M$$fOrdMap,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,x$3,y$4))){return y$4;}return x$3;};};
+  H.M$LynRtMap$$cmaximum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("maximum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.M$$fFoldableMap).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.M$LynRtMap$$cmconcat = (dOrd$0)=>{const dMonoid$1=H.t(()=>H.a1(H.M$$fMonoidMap,dOrd$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.M$LynRtMap$$cmempty = (dOrd$0)=>H.n(0);
+  H.M$LynRtMap$$cmin = (dOrd$0,dOrd$1)=>{const dOrd$2=H.t(()=>H.a2(H.M$$fOrdMap,dOrd$0,dOrd$1));return (x$3,y$4)=>{if(H.e(H.a2(H.e(dOrd$2).$3c_$3d_,x$3,y$4))){return x$3;}return y$4;};};
+  H.M$LynRtMap$$cminimum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("minimum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.M$$fFoldableMap).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.M$LynRtMap$$cnull = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).null,ds$0);
+  H.M$LynRtMap$$cp1Ord = (dOrd$0,dOrd$1)=>H.a2(H.M$$fEqMap,H.t(()=>H.e(dOrd$0).$p1Ord),H.t(()=>H.e(dOrd$1).$p1Ord));
+  H.M$LynRtMap$$cproduct = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidProduct,dNum$2)),(ds$3)=>ds$3),H.M$$fFoldableMap,dNum$0);
+  H.M$LynRtMap$$csconcat = (dOrd$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.M$$fSemigroupMap,dOrd$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.M$LynRtMap$$csequence = (dMonad$0)=>H.a1(H.e(H.M$$fTraversableMap).sequenceA,H.t(()=>H.e(dMonad$0).$p1Monad));
+  H.M$LynRtMap$$csequenceA = (dApplicative$0)=>H.a2(H.e(H.M$$fTraversableMap).traverse,dApplicative$0,H.B$id);
+  H.M$LynRtMap$$cshow = (dShow$0,dShow$1)=>{const dShow$2=H.t(()=>H.a2(H.M$$fShowMap,dShow$0,dShow$1));return (x$3)=>H.a(H.e(dShow$2).showsPrec,[0,x$3,H.n(0)]);};
+  H.M$LynRtMap$$cshowList = (dShow$0,dShow$1)=>{const dShow$2=H.t(()=>H.a2(H.M$$fShowMap,dShow$0,dShow$1));return (ls$3,s$4)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$2).showsPrec,0)),ls$3,s$4]);};
+  H.M$LynRtMap$$cshowsPrec = (dShow$0,dShow$1)=>{const dShow$2=H.t(()=>H.a2(H.B$$fShowTuple2,dShow$0,dShow$1));const dShow$3=H.t(()=>H.a1(H.B$$fShowList,dShow$2));return (d$4,ds$5)=>H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,d$4,10)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("fromList "))),H.t(()=>H.a2(H.B$shows,dShow$3,ds$5)))));};
+  H.M$LynRtMap$$cstimes = (dOrd$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.M$$fSemigroupMap,dOrd$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.M$LynRtMap$$csum = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidSum,dNum$2)),(ds$3)=>ds$3),H.M$$fFoldableMap,dNum$0);
+  H.M$LynRtMap$$ctoList = (ds$0)=>H.a2(H.B$map,H.B$snd,ds$0);
+  H.M$LynRtMap$$ctraverse = (dApplicative$0)=>{const dFunctor$1=H.t(()=>H.e(dApplicative$0).$p1Applicative);return (f$2,ds$3)=>{return H.a2(H.e(dFunctor$1).fmap,(ds$4)=>ds$4,H.t(()=>H.a(H.e(H.B$$fTraversableList).traverse,[dApplicative$0,(ds$5)=>{const wild$6=H.e(ds$5);const k$7=wild$6.a[0];const a$8=wild$6.a[1];return H.a2(H.e(dFunctor$1).fmap,(b$9)=>H.c(0,[k$7,b$9]),H.t(()=>H.a1(f$2,a$8)));},ds$3])));};};
+  H.M$adjust = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (f$2,k$3,ds$4)=>{const ds$5=(ds$6)=>{const ds$7=H.e(ds$6);if(ds$7.t===0){return H.n(0);}const ds$8=ds$7.a[0];const ds$9=ds$7.a[1];const wild$10=H.e(ds$8);const j$11=wild$10.a[0];const a$12=wild$10.a[1];return H.c(1,[H.c(0,[j$11,H.t(()=>(H.e(H.a2(H.e(dEq$1).$3d_$3d_,j$11,k$3))?H.a1(f$2,a$12):a$12))]),H.t(()=>H.a1(ds$5,ds$9))]);};return H.a1(ds$5,ds$4);};};
+  H.M$adjustWithKey = (dOrd$0,f$1,k$2)=>H.a(H.M$adjust,[dOrd$0,H.t(()=>H.a1(f$1,k$2)),k$2]);
+  H.M$alter = (dOrd$0,f$1,k$2,ds$3)=>{const new$8=(r$4,m$5)=>{const wild$6=H.e(m$5);if(wild$6.t===0){return r$4;}const b$7=wild$6.a[0];return H.c(1,[H.c(0,[k$2,b$7]),r$4]);};const go$9=(m$10)=>{const wild$11=H.e(m$10);if(wild$11.t===0){return H.a2(new$8,H.n(0),H.t(()=>H.a1(f$1,H.n(0))));}const x$12=wild$11.a[0];const r$13=wild$11.a[1];const wild$14=H.e(x$12);const j$15=wild$14.a[0];const a$16=wild$14.a[1];const wild$17=H.e(H.a2(H.e(dOrd$0).compare,k$2,j$15));if(wild$17.t===0){return H.a2(new$8,m$10,H.t(()=>H.a1(f$1,H.n(0))));}if(wild$17.t===1){return H.a2(new$8,r$13,H.t(()=>H.a1(f$1,H.c(1,[a$16]))));}return H.c(1,[x$12,H.t(()=>H.a1(go$9,r$13))]);};return H.a1(go$9,ds$3);};
+  H.M$assocs = H.t(()=>H.M$l_);
+  H.M$delete = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (k$2,ds$3)=>{return H.a2(H.B$filter,(ds$4)=>{const wild$5=H.e(ds$4);const j$6=wild$5.a[0];return H.a2(H.e(dEq$1).$2f_$3d_,j$6,k$2);},ds$3);};};
+  H.M$difference = (dOrd$0,ds$1,m$2)=>{const ds$3=(p4_1)=>{for(;;){const ds$5=p4_1;const ds$6=H.e(ds$5);if(ds$6.t===0){return H.n(0);}const ds$7=ds$6.a[0];const ds$8=ds$6.a[1];const wild$9=H.e(ds$7);const k$10=wild$9.a[0];if(H.e(H.a(H.M$notMember,[dOrd$0,k$10,m$2]))){return H.c(1,[ds$7,H.t(()=>H.a1(ds$3,ds$8))]);}const q12_1=ds$8;p4_1=q12_1;continue;}};return H.a1(ds$3,ds$1);};
+  H.M$elems = H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$map,H.B$snd)),H.M$l_));
+  H.M$empty = H.t(()=>H.n(0));
+  H.M$filter = (p$0,ds$1)=>H.a2(H.B$filter,H.t(()=>H.a2(H.B$$,p$0,H.B$snd)),ds$1);
+  H.M$filterWithKey = (p$0,ds$1)=>H.a2(H.B$filter,H.t(()=>H.a1(H.B$uncurry,p$0)),ds$1);
+  H.M$findWithDefault = (dOrd$0,d$1,k$2,m$3)=>H.a2(H.B$fromMaybe,d$1,H.t(()=>H.a(H.M$lookup,[dOrd$0,k$2,m$3])));
+  H.M$foldl = (f$0,z$1,m$2)=>H.a(H.e(H.B$$fFoldableList).foldl,[f$0,z$1,H.t(()=>H.a1(H.M$elems,m$2))]);
+  H.M$foldlWithKey = (f$0,z$1,ds$2)=>{return H.a(H.e(H.B$$fFoldableList).foldl,[(b$3,ds$4)=>{const wild$5=H.e(ds$4);const k$6=wild$5.a[0];const a$7=wild$5.a[1];return H.a(f$0,[b$3,k$6,a$7]);},z$1,ds$2]);};
+  H.M$foldr = (f$0,z$1,m$2)=>H.a(H.e(H.B$$fFoldableList).foldr,[f$0,z$1,H.t(()=>H.a1(H.M$elems,m$2))]);
+  H.M$foldrWithKey = (f$0,z$1,ds$2)=>{return H.a(H.e(H.B$$fFoldableList).foldr,[(ds$3)=>{const wild$4=H.e(ds$3);const k$5=wild$4.a[0];const a$6=wild$4.a[1];return H.a2(f$0,k$5,a$6);},z$1,ds$2]);};
+  H.M$fromAscList = H.t(()=>H.M$fromList);
+  H.M$fromDistinctAscList = (dOrd$0,ds$1)=>ds$1;
+  H.M$fromList = (dOrd$0)=>H.a2(H.M$fromListWith,dOrd$0,H.B$const);
+  H.M$fromListWith = (dOrd$0,f$1)=>H.a2(H.M$fromListWithKey,dOrd$0,(ds$2,a$3,b$4)=>H.a2(f$1,a$3,b$4));
+  H.M$fromListWithKey = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (f$2,l$3)=>{const go$4=(p5_1)=>{for(;;){const ds$6=p5_1;const wild$7=H.e(ds$6);if(wild$7.t===0){return H.n(0);}const ds$8=wild$7.a[0];const ds$9=wild$7.a[1];const fail$11=(ds$10)=>H.c(1,[ds$8,H.t(()=>H.a1(go$4,ds$9))]);const wild$12=H.e(ds$8);const k$13=wild$12.a[0];const a$14=wild$12.a[1];const wild$15=H.e(ds$9);if(wild$15.t===1){const ds$16=wild$15.a[0];const r$17=wild$15.a[1];const wild$18=H.e(ds$16);const j$19=wild$18.a[0];const b$20=wild$18.a[1];if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,k$13,j$19))){const q21_1=H.c(1,[H.c(0,[k$13,H.t(()=>H.a(f$2,[k$13,b$20,a$14]))]),r$17]);p5_1=q21_1;continue;}return H.a1(fail$11,H.n(0));}return H.a1(fail$11,H.n(0));}};return H.a1(go$4,H.t(()=>H.a2(H.B$sortBy,(a$22,b$23)=>H.a2(H.e(dOrd$0).compare,H.t(()=>H.a1(H.B$fst,a$22)),H.t(()=>H.a1(H.B$fst,b$23))),l$3)));};};
+  H.M$insert = (dOrd$0)=>H.a2(H.M$insertWith,dOrd$0,H.B$const);
+  H.M$insertWith = (dOrd$0,f$1)=>H.a2(H.M$insertWithKey,dOrd$0,(ds$2,a$3,b$4)=>H.a2(f$1,a$3,b$4));
+  H.M$insertWithKey = (dOrd$0,f$1,k$2,a$3)=>{return H.a(H.M$alter,[dOrd$0,(ds$4)=>{const wild$5=H.e(ds$4);if(wild$5.t===0){return H.c(1,[a$3]);}const b$6=wild$5.a[0];return H.c(1,[H.t(()=>H.a(f$1,[k$2,a$3,b$6]))]);},k$2]);};
+  H.M$intersection = (dOrd$0)=>H.a2(H.M$intersectionWith,dOrd$0,H.B$const);
+  H.M$intersectionWith = (dOrd$0,f$1,ds$2,m$3)=>{const ds$4=(ds$5)=>{const ds$6=H.e(ds$5);if(ds$6.t===0){return H.n(0);}const ds$7=ds$6.a[0];const ds$8=ds$6.a[1];const wild$9=H.e(ds$7);const k$10=wild$9.a[0];const x$11=wild$9.a[1];const ds$12=(p13_1)=>{for(;;){const ds$14=p13_1;const ds$15=H.e(ds$14);if(ds$15.t===0){return H.a1(ds$4,ds$8);}const ds$16=ds$15.a[0];const ds$17=ds$15.a[1];const wild$18=H.e(ds$16);if(wild$18.t===1){const y$19=wild$18.a[0];return H.c(1,[H.c(0,[k$10,H.t(()=>H.a2(f$1,x$11,y$19))]),H.t(()=>H.a1(ds$12,ds$17))]);}const q20_1=ds$17;p13_1=q20_1;continue;}};return H.a1(ds$12,H.c(1,[H.t(()=>H.a(H.M$lookup,[dOrd$0,k$10,m$3])),H.n(0)]));};return H.a1(ds$4,ds$2);};
+  H.M$keys = H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$map,H.B$fst)),H.M$l_));
+  H.M$l_ = (ds$0)=>ds$0;
+  H.M$lookup = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (k$2,ds$3)=>H.a(H.B$lookup,[dEq$1,k$2,ds$3]);};
+  H.M$lookupMax = H.t(()=>(()=>{const dIP$0=null;return (ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}return H.c(1,[H.t(()=>H.a2(H.B$last,null,ds$1))]);};})());
+  H.M$lookupMin = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return H.n(0);}const x$2=wild$1.a[0];return H.c(1,[x$2]);};
+  H.M$map = (f$0)=>H.a1(H.e(H.M$$fFunctorMap).fmap,f$0);
+  H.M$mapKeys = (dOrd$0,f$1,ds$2)=>{return H.a2(H.M$fromList,dOrd$0,H.t(()=>(()=>{const ds$3=(ds$4)=>{const ds$5=H.e(ds$4);if(ds$5.t===0){return H.n(0);}const ds$6=ds$5.a[0];const ds$7=ds$5.a[1];const wild$8=H.e(ds$6);const k$9=wild$8.a[0];const a$10=wild$8.a[1];return H.c(1,[H.c(0,[H.t(()=>H.a1(f$1,k$9)),a$10]),H.t(()=>H.a1(ds$3,ds$7))]);};return H.a1(ds$3,ds$2);})()));};
+  H.M$mapMaybe = (f$0,ds$1)=>{const ds$2=(ds$3)=>{const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const wild$7=H.e(ds$5);const k$8=wild$7.a[0];const a$9=wild$7.a[1];const ds$10=(p11_1)=>{for(;;){const ds$12=p11_1;const ds$13=H.e(ds$12);if(ds$13.t===0){return H.a1(ds$2,ds$6);}const ds$14=ds$13.a[0];const ds$15=ds$13.a[1];const wild$16=H.e(ds$14);if(wild$16.t===1){const b$17=wild$16.a[0];return H.c(1,[H.c(0,[k$8,b$17]),H.t(()=>H.a1(ds$10,ds$15))]);}const q18_1=ds$15;p11_1=q18_1;continue;}};return H.a1(ds$10,H.c(1,[H.t(()=>H.a1(f$0,a$9)),H.n(0)]));};return H.a1(ds$2,ds$1);};
+  H.M$mapWithKey = (f$0,ds$1)=>{const ds$2=(ds$3)=>{const ds$4=H.e(ds$3);if(ds$4.t===0){return H.n(0);}const ds$5=ds$4.a[0];const ds$6=ds$4.a[1];const wild$7=H.e(ds$5);const k$8=wild$7.a[0];const a$9=wild$7.a[1];return H.c(1,[H.c(0,[k$8,H.t(()=>H.a2(f$0,k$8,a$9))]),H.t(()=>H.a1(ds$2,ds$6))]);};return H.a1(ds$2,ds$1);};
+  H.M$member = (dOrd$0,k$1,m$2)=>H.a1(H.B$isJust,H.t(()=>H.a(H.M$lookup,[dOrd$0,k$1,m$2])));
+  H.M$notMember = (dOrd$0,k$1,m$2)=>H.a1(H.B$not,H.t(()=>H.a(H.M$member,[dOrd$0,k$1,m$2])));
+  H.M$null = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).null,ds$0);
+  H.M$partition = (p$0,m$1)=>H.c(0,[H.t(()=>H.a2(H.M$filter,p$0,m$1)),H.t(()=>H.a2(H.M$filter,H.t(()=>H.a2(H.B$$,H.B$not,p$0)),m$1))]);
+  H.M$singleton = (k$0,a$1)=>H.c(1,[H.c(0,[k$0,a$1]),H.n(0)]);
+  H.M$size = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).length,ds$0);
+  H.M$toAscList = H.t(()=>H.M$l_);
+  H.M$toDescList = H.t(()=>H.a2(H.B$$,H.B$reverse,H.M$l_));
+  H.M$toList = H.t(()=>H.M$l_);
+  H.M$union = (dOrd$0)=>H.a2(H.M$unionWith,dOrd$0,H.B$const);
+  H.M$unionWith = (dOrd$0,f$1,ds$2,ds$3)=>{const go$4=(ds$5,y$6)=>{const fail$8=(ds$7)=>H.e(H.a1(H.B$patError,"rt/LynRt/Map.hs:103:14-168|\\cases"));const wild$9=H.e(ds$5);if(wild$9.t===0){return y$6;}const wild$10=H.e(y$6);if(wild$10.t===0){return ds$5;}const wild$11=H.e(ds$5);if(wild$11.t===1){const x$12=wild$11.a[0];const r$13=wild$11.a[1];const wild$14=H.e(x$12);const i$15=wild$14.a[0];const u$16=wild$14.a[1];const wild$17=H.e(y$6);if(wild$17.t===1){const y$18=wild$17.a[0];const s$19=wild$17.a[1];const wild$20=H.e(y$18);const j$21=wild$20.a[0];const v$22=wild$20.a[1];const wild$23=H.e(H.a2(H.e(dOrd$0).compare,i$15,j$21));if(wild$23.t===0){return H.c(1,[x$12,H.t(()=>H.a2(go$4,r$13,y$6))]);}if(wild$23.t===1){return H.c(1,[H.c(0,[i$15,H.t(()=>H.a2(f$1,u$16,v$22))]),H.t(()=>H.a2(go$4,r$13,s$19))]);}return H.c(1,[y$18,H.t(()=>H.a2(go$4,ds$5,s$19))]);}return H.a1(fail$8,H.n(0));}return H.a1(fail$8,H.n(0));};return H.a2(go$4,ds$2,ds$3);};
+  H.M$unions = (dFoldable$0,dOrd$1)=>H.a2(H.e(dFoldable$0).foldl,H.t(()=>H.a1(H.M$union,dOrd$1)),H.M$empty);
+  H.M$unionsWith = (dFoldable$0,dOrd$1,f$2)=>H.a2(H.e(dFoldable$0).foldl,H.t(()=>H.a2(H.M$unionWith,dOrd$1,f$2)),H.M$empty);
+  H.M$update = (dOrd$0,f$1)=>{return H.a2(H.M$alter,dOrd$0,H.t(()=>(()=>{const v$2=H.t(()=>H.e(H.B$$fMonadMaybe).$3e_$3e_$3d_);return (v$3)=>H.a2(v$2,v$3,f$1);})()));};
+  H.S$$5c_$5c_ = H.t(()=>H.S$difference);
+  H.S$$fEqSet = (dEq$0)=>({$3d_$3d_:H.t(()=>H.a1(H.S$LynRtSet$$c$3d_$3d_,dEq$0)),$2f_$3d_:H.t(()=>H.a1(H.S$LynRtSet$$c$2f_$3d_,dEq$0))});
+  H.S$$fFoldableSet = H.t(()=>({fold:H.S$LynRtSet$$cfold,foldMap:H.S$LynRtSet$$cfoldMap$1,foldMap$q:H.S$LynRtSet$$cfoldMap,foldr:H.S$LynRtSet$$cfoldr,foldr$q:H.S$LynRtSet$$cfoldr$1,foldl:H.S$LynRtSet$$cfoldl$1,foldl$q:H.S$LynRtSet$$cfoldl,foldr1:H.S$LynRtSet$$cfoldr1,foldl1:H.S$LynRtSet$$cfoldl1,toList:H.S$LynRtSet$$ctoList,null:H.S$LynRtSet$$cnull,length:H.S$LynRtSet$$clength,elem:H.S$LynRtSet$$celem,maximum:H.S$LynRtSet$$cmaximum,minimum:H.S$LynRtSet$$cminimum,sum:H.S$LynRtSet$$csum,product:H.S$LynRtSet$$cproduct}));
+  H.S$$fMonoidSet = (dOrd$0)=>({$p1Monoid:H.t(()=>H.a1(H.S$$fSemigroupSet,dOrd$0)),mempty:H.t(()=>H.a1(H.S$LynRtSet$$cmempty,dOrd$0)),mappend:H.t(()=>H.a1(H.S$LynRtSet$$cmappend,dOrd$0)),mconcat:H.t(()=>H.a1(H.S$LynRtSet$$cmconcat,dOrd$0))});
+  H.S$$fOrdSet = (dOrd$0)=>({$p1Ord:H.t(()=>H.a1(H.S$LynRtSet$$cp1Ord,dOrd$0)),compare:H.t(()=>H.a1(H.S$LynRtSet$$ccompare,dOrd$0)),$3c_:H.t(()=>H.a1(H.S$LynRtSet$$c$3c_,dOrd$0)),$3c_$3d_:H.t(()=>H.a1(H.S$LynRtSet$$c$3c_$3d_,dOrd$0)),$3e_:H.t(()=>H.a1(H.S$LynRtSet$$c$3e_,dOrd$0)),$3e_$3d_:H.t(()=>H.a1(H.S$LynRtSet$$c$3e_$3d_,dOrd$0)),max:H.t(()=>H.a1(H.S$LynRtSet$$cmax,dOrd$0)),min:H.t(()=>H.a1(H.S$LynRtSet$$cmin,dOrd$0))});
+  H.S$$fSemigroupSet = (dOrd$0)=>({$3c_$3e_:H.t(()=>H.a1(H.S$union,dOrd$0)),sconcat:H.t(()=>H.a1(H.S$LynRtSet$$csconcat,dOrd$0)),stimes:H.t(()=>H.a1(H.S$LynRtSet$$cstimes,dOrd$0))});
+  H.S$$fShowSet = (dShow$0)=>({showsPrec:H.t(()=>H.a1(H.S$LynRtSet$$cshowsPrec,dShow$0)),show:H.t(()=>H.a1(H.S$LynRtSet$$cshow,dShow$0)),showList:H.t(()=>H.a1(H.S$LynRtSet$$cshowList,dShow$0))});
+  H.S$LynRtSet$$c$2f_$3d_ = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.S$$fEqSet,dEq$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,x$2,y$3))){return false;}return true;};};
+  H.S$LynRtSet$$c$3c_ = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.S$$fOrdSet,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,y$3,x$2))){return false;}return true;};};
+  H.S$LynRtSet$$c$3c_$3d_ = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.S$$fOrdSet,dOrd$0));return (x$2,y$3)=>{const wild$4=H.e(H.a2(H.e(dOrd$1).compare,x$2,y$3));if(wild$4.t===2){return false;}return true;};};
+  H.S$LynRtSet$$c$3d_$3d_ = (dEq$0)=>{const dEq$1=H.t(()=>H.a1(H.B$$fEqList,dEq$0));return (ds$2,ds$3)=>H.a2(H.e(dEq$1).$3d_$3d_,ds$2,ds$3);};
+  H.S$LynRtSet$$c$3e_ = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.S$$fOrdSet,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return false;}return true;};};
+  H.S$LynRtSet$$c$3e_$3d_ = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.S$$fOrdSet,dOrd$0));return (x$2,y$3)=>H.a2(H.e(dOrd$1).$3c_$3d_,y$3,x$2);};
+  H.S$LynRtSet$$ccompare = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.B$$fOrdList,dOrd$0));return (ds$2,ds$3)=>H.a2(H.e(dOrd$1).compare,ds$2,ds$3);};
+  H.S$LynRtSet$$celem = (dEq$0)=>H.a2((dFoldable$1,dEq$2,eta$3)=>H.a2(H.e(dFoldable$1).foldMap,H.B$$fMonoidAny,H.t(()=>H.a1(H.e(dEq$2).$3d_$3d_,eta$3))),H.S$$fFoldableSet,dEq$0);
+  H.S$LynRtSet$$cfold = (dMonoid$0)=>H.a2(H.e(H.S$$fFoldableSet).foldMap,dMonoid$0,H.B$id);
+  H.S$LynRtSet$$cfoldMap = (dMonoid$0,eta$1)=>{const dSemigroup$2=H.t(()=>H.e(dMonoid$0).$p1Monoid);return H.a2(H.e(H.S$$fFoldableSet).foldl$q,(acc$3,a1$4)=>H.a2(H.e(dSemigroup$2).$3c_$3e_,acc$3,H.t(()=>H.a1(eta$1,a1$4))),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.S$LynRtSet$$cfoldMap$1 = (dMonoid$0,f$1)=>{return H.a2(H.e(H.S$$fFoldableSet).foldr,H.t(()=>(()=>{const f1$2=H.t(()=>H.e(dMonoid$0).mappend);return (x$3)=>H.a1(f1$2,H.t(()=>H.a1(f$1,x$3)));})()),H.t(()=>H.e(dMonoid$0).mempty));};
+  H.S$LynRtSet$$cfoldl = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.S$$fFoldableSet).foldr,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds1$4,H.t(()=>H.a2(f$0,z$6,ds$3)));},H.B$id,xs$2,z0$1]);};
+  H.S$LynRtSet$$cfoldl$1 = (eta$0,eta1$1,eta2$2)=>H.a(H.e(H.S$$fFoldableSet).foldMap,[H.t(()=>H.a1(H.B$$fMonoidDual,H.B$$fMonoidEndo)),(x$3,y$4)=>H.a2(eta$0,y$4,x$3),eta2$2,eta1$1]);
+  H.S$LynRtSet$$cfoldl1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.S$$fFoldableSet).foldl,[(m$2,y$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$2);if(wild$4.t===0){return y$3;}const x$5=wild$4.a[0];return H.a2(f$0,x$5,y$3);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldl1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.S$LynRtSet$$cfoldr = (f$0,z$1,ds$2)=>H.a(H.e(H.B$$fFoldableList).foldr,[f$0,z$1,ds$2]);
+  H.S$LynRtSet$$cfoldr$1 = (f$0,z0$1,xs$2)=>{return H.a(H.e(H.S$$fFoldableSet).foldl,[(ds$3,ds1$4,v$5)=>{const z$6=H.e(v$5);return H.a1(ds$3,H.t(()=>H.a2(f$0,ds1$4,z$6)));},H.B$id,xs$2,z0$1]);};
+  H.S$LynRtSet$$cfoldr1 = (f$0,xs$1)=>{const wild$6=H.e(H.a(H.e(H.S$$fFoldableSet).foldr,[(x$2,m$3)=>{return H.c(1,[H.t(()=>(()=>{const wild$4=H.e(m$3);if(wild$4.t===0){return x$2;}const y$5=wild$4.a[0];return H.a2(f$0,x$2,y$5);})())]);},H.n(0),xs$1]));if(wild$6.t===0){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("foldr1: empty structure"))]))))));}const v$7=wild$6.a[0];return v$7;};
+  H.S$LynRtSet$$clength = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).length,ds$0);
+  H.S$LynRtSet$$cmappend = (dOrd$0)=>H.e(H.e(H.a1(H.S$$fMonoidSet,dOrd$0)).$p1Monoid).$3c_$3e_;
+  H.S$LynRtSet$$cmax = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.S$$fOrdSet,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return y$3;}return x$2;};};
+  H.S$LynRtSet$$cmaximum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("maximum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.S$$fFoldableSet).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMax,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.S$LynRtSet$$cmconcat = (dOrd$0)=>{const dMonoid$1=H.t(()=>H.a1(H.S$$fMonoidSet,dOrd$0));return (eta$2)=>H.a(H.B$list_foldr,[H.t(()=>H.e(dMonoid$1).mappend),H.t(()=>H.e(dMonoid$1).mempty),eta$2]);};
+  H.S$LynRtSet$$cmempty = (dOrd$0)=>H.n(0);
+  H.S$LynRtSet$$cmin = (dOrd$0)=>{const dOrd$1=H.t(()=>H.a1(H.S$$fOrdSet,dOrd$0));return (x$2,y$3)=>{if(H.e(H.a2(H.e(dOrd$1).$3c_$3d_,x$2,y$3))){return x$2;}return y$3;};};
+  H.S$LynRtSet$$cminimum = (dOrd$0)=>{const d$1=H.t(()=>H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("minimum: empty structure"))])))))));const g$3=H.t(()=>H.a2(H.e(H.S$$fFoldableSet).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidMin,dOrd$0)),(ds$2)=>H.c(1,[ds$2])));return (x$4)=>{const wild$5=H.e(H.a1(g$3,x$4));if(wild$5.t===0){return d$1;}const v$6=wild$5.a[0];return v$6;};};
+  H.S$LynRtSet$$cnull = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).null,ds$0);
+  H.S$LynRtSet$$cp1Ord = (dOrd$0)=>H.a1(H.S$$fEqSet,H.t(()=>H.e(dOrd$0).$p1Ord));
+  H.S$LynRtSet$$cproduct = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidProduct,dNum$2)),(ds$3)=>ds$3),H.S$$fFoldableSet,dNum$0);
+  H.S$LynRtSet$$csconcat = (dOrd$0)=>{const dSemigroup$1=H.t(()=>H.a1(H.S$$fSemigroupSet,dOrd$0));return (ds$2)=>{const wild$3=H.e(ds$2);const a1$4=wild$3.a[0];const as$5=wild$3.a[1];const go1$6=(b$7,ds1$8)=>{const wild1$9=H.e(ds1$8);if(wild1$9.t===0){return b$7;}const c$10=wild1$9.a[0];const cs$11=wild1$9.a[1];return H.a2(H.e(dSemigroup$1).$3c_$3e_,b$7,H.t(()=>H.a2(go1$6,c$10,cs$11)));};return H.a2(go1$6,a1$4,as$5);};};
+  H.S$LynRtSet$$cshow = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.S$$fShowSet,dShow$0));return (x$2)=>H.a(H.e(dShow$1).showsPrec,[0,x$2,H.n(0)]);};
+  H.S$LynRtSet$$cshowList = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.S$$fShowSet,dShow$0));return (ls$2,s$3)=>H.a(H.B$showList__,[H.t(()=>H.a1(H.e(dShow$1).showsPrec,0)),ls$2,s$3]);};
+  H.S$LynRtSet$$cshowsPrec = (dShow$0)=>{const dShow$1=H.t(()=>H.a1(H.B$$fShowList,dShow$0));return (d$2,ds$3)=>H.a2(H.B$showParen,H.t(()=>H.a2(H.e(H.B$$fOrdInt).$3e_,d$2,10)),H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$showString,H.s("fromList "))),H.t(()=>H.a2(H.B$shows,dShow$1,ds$3)))));};
+  H.S$LynRtSet$$cstimes = (dOrd$0,dIntegral$1)=>{const dSemigroup$2=H.t(()=>H.a1(H.S$$fSemigroupSet,dOrd$0));return (eta$3,eta1$4)=>{const dReal$5=H.t(()=>H.e(dIntegral$1).$p1Integral);if(H.e(H.a2(H.e(H.e(dReal$5).$p2Real).$3c_$3d_,eta$3,H.t(()=>H.a1(H.e(H.e(dReal$5).$p1Real).fromInteger,0))))){return H.a1(H.B$errorWithoutStackTrace,H.t(()=>H.a1(H.B$build,H.t(()=>((f,z)=>H.a(H.B$list_foldr,[f,z,H.s(H.e("stimes: positive multiplier expected"))]))))));}const dReal1$6=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum$7=H.t(()=>H.e(dReal1$6).$p1Real);const dEq$8=H.t(()=>H.e(dReal1$6).$p2Real);const dEq1$9=H.t(()=>H.e(dEq$8).$p1Ord);const f$10=(p11_1,p11_2)=>{for(;;){const x$12=p11_1,y$13=p11_2;if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum$7).fromInteger,0))))){const q14_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),q14_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2))));p11_1=q14_1;p11_2=q14_2;continue;}if(H.e(H.a2(H.e(dEq1$9).$3d_$3d_,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,1))))){return x$12;}const dReal2$15=H.t(()=>H.e(dIntegral$1).$p1Integral);const dNum1$16=H.t(()=>H.e(dReal2$15).$p1Real);const dEq2$17=H.t(()=>H.e(dReal2$15).$p2Real);const dEq3$18=H.t(()=>H.e(dEq2$17).$p1Ord);const g$19=(p20_1,p20_2,p20_3)=>{for(;;){const x1$21=p20_1,y1$22=p20_2,z$23=p20_3;if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,H.t(()=>H.a2(H.e(dIntegral$1).rem,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),H.t(()=>H.a1(H.e(dNum1$16).fromInteger,0))))){const q24_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q24_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q24_3=z$23;p20_1=q24_1;p20_2=q24_2;p20_3=q24_3;continue;}if(H.e(H.a2(H.e(dEq3$18).$3d_$3d_,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,1))))){return H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23);}const q25_1=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,x1$21)),q25_2=H.t(()=>H.a2(H.e(dIntegral$1).quot,y1$22,H.t(()=>H.a1(H.e(dNum1$16).fromInteger,2)))),q25_3=H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x1$21,z$23));p20_1=q25_1;p20_2=q25_2;p20_3=q25_3;continue;}};return H.a(g$19,[H.t(()=>H.a2(H.e(dSemigroup$2).$3c_$3e_,x$12,x$12)),H.t(()=>H.a2(H.e(dIntegral$1).quot,y$13,H.t(()=>H.a1(H.e(dNum$7).fromInteger,2)))),x$12]);}};return H.a2(f$10,eta1$4,eta$3);};};
+  H.S$LynRtSet$$csum = (dNum$0)=>H.a2((dFoldable$1,dNum$2)=>H.a2(H.e(dFoldable$1).foldMap$q,H.t(()=>H.a1(H.B$$fMonoidSum,dNum$2)),(ds$3)=>ds$3),H.S$$fFoldableSet,dNum$0);
+  H.S$LynRtSet$$ctoList = (ds$0)=>ds$0;
+  H.S$delete = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (a$2,ds$3)=>{return H.a2(H.B$filter,H.t(()=>(()=>{const v$4=H.t(()=>H.e(dEq$1).$2f_$3d_);return (v$5)=>H.a2(v$4,v$5,a$2);})()),ds$3);};};
+  H.S$difference = (dOrd$0,ds$1,s$2)=>{const ds$3=(p4_1)=>{for(;;){const ds$5=p4_1;const ds$6=H.e(ds$5);if(ds$6.t===0){return H.n(0);}const ds$7=ds$6.a[0];const ds$8=ds$6.a[1];if(H.e(H.a(H.S$notMember,[dOrd$0,ds$7,s$2]))){return H.c(1,[ds$7,H.t(()=>H.a1(ds$3,ds$8))]);}const q9_1=ds$8;p4_1=q9_1;continue;}};return H.a1(ds$3,ds$1);};
+  H.S$elems = (ds$0)=>ds$0;
+  H.S$empty = H.t(()=>H.n(0));
+  H.S$filter = (p$0,ds$1)=>H.a2(H.B$filter,p$0,ds$1);
+  H.S$foldr = (f$0,z$1,ds$2)=>H.a(H.e(H.B$$fFoldableList).foldr,[f$0,z$1,ds$2]);
+  H.S$fromAscList = H.t(()=>H.S$fromList);
+  H.S$fromDistinctAscList = (dOrd$0,ds$1)=>ds$1;
+  H.S$fromList = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (l$2)=>{const go$3=(p4_1)=>{for(;;){const ds$5=p4_1;const wild$6=H.e(ds$5);if(wild$6.t===0){return H.n(0);}const a$7=wild$6.a[0];const ds$8=wild$6.a[1];const fail$10=(ds$9)=>H.c(1,[a$7,H.t(()=>H.a1(go$3,ds$8))]);const wild$11=H.e(ds$8);if(wild$11.t===1){const b$12=wild$11.a[0];const r$13=wild$11.a[1];if(H.e(H.a2(H.e(dEq$1).$3d_$3d_,a$7,b$12))){const q14_1=H.c(1,[b$12,r$13]);p4_1=q14_1;continue;}return H.a1(fail$10,H.n(0));}return H.a1(fail$10,H.n(0));}};return H.a1(go$3,H.t(()=>H.a2(H.B$sort,dOrd$0,l$2)));};};
+  H.S$insert = (dOrd$0,a$1,s$2)=>{if(H.e(H.a(H.S$member,[dOrd$0,a$1,s$2]))){return s$2;}return H.a(H.B$insert,[dOrd$0,a$1,s$2]);};
+  H.S$intersection = (dOrd$0,ds$1,s$2)=>{const ds$3=(p4_1)=>{for(;;){const ds$5=p4_1;const ds$6=H.e(ds$5);if(ds$6.t===0){return H.n(0);}const ds$7=ds$6.a[0];const ds$8=ds$6.a[1];if(H.e(H.a(H.S$member,[dOrd$0,ds$7,s$2]))){return H.c(1,[ds$7,H.t(()=>H.a1(ds$3,ds$8))]);}const q9_1=ds$8;p4_1=q9_1;continue;}};return H.a1(ds$3,ds$1);};
+  H.S$isSubsetOf = (dOrd$0,ds$1,s$2)=>{return H.a(H.B$all,[H.B$$fFoldableList,H.t(()=>(()=>{const v$3=H.t(()=>H.a1(H.S$member,dOrd$0));return (v$4)=>H.a2(v$3,v$4,s$2);})()),ds$1]);};
+  H.S$lookupMax = H.t(()=>(()=>{const dIP$0=null;return (ds$1)=>{const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}return H.c(1,[H.t(()=>H.a2(H.B$last,null,ds$1))]);};})());
+  H.S$lookupMin = (ds$0)=>{const wild$1=H.e(ds$0);if(wild$1.t===0){return H.n(0);}const x$2=wild$1.a[0];return H.c(1,[x$2]);};
+  H.S$map = (dOrd$0,f$1,ds$2)=>H.a2(H.S$fromList,dOrd$0,H.t(()=>H.a2(H.B$map,f$1,ds$2)));
+  H.S$member = (dOrd$0)=>{const dEq$1=H.t(()=>H.e(dOrd$0).$p1Ord);return (a$2,ds$3)=>H.a(H.e(H.B$$fFoldableList).elem,[dEq$1,a$2,ds$3]);};
+  H.S$notMember = (dOrd$0,a$1,s$2)=>H.a1(H.B$not,H.t(()=>H.a(H.S$member,[dOrd$0,a$1,s$2])));
+  H.S$null = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).null,ds$0);
+  H.S$partition = (p$0,s$1)=>H.c(0,[H.t(()=>H.a2(H.S$filter,p$0,s$1)),H.t(()=>H.a2(H.S$filter,H.t(()=>H.a2(H.B$$,H.B$not,p$0)),s$1))]);
+  H.S$singleton = (a$0)=>H.c(1,[a$0,H.n(0)]);
+  H.S$size = (ds$0)=>H.a1(H.e(H.B$$fFoldableList).length,ds$0);
+  H.S$toAscList = (ds$0)=>ds$0;
+  H.S$toDescList = (ds$0)=>H.a1(H.B$reverse,ds$0);
+  H.S$toList = (ds$0)=>ds$0;
+  H.S$union = (dOrd$0,ds$1,ds$2)=>H.a2(H.S$fromList,dOrd$0,H.t(()=>H.a2(H.B$$2b_$2b_,ds$1,ds$2)));
+  H.S$unions = (dFoldable$0,dOrd$1)=>H.a2(H.e(dFoldable$0).foldl,H.t(()=>H.a1(H.S$union,dOrd$1)),H.S$empty);
+  H.T$$fEqText = H.t(()=>({$3d_$3d_:H.B$LynRtBase$$c$3d_$3d_$6,$2f_$3d_:H.B$LynRtBase$$c$2f_$3d_$6}));
+  H.T$$fIsStringText = H.t(()=>H.B$LynRtBase$$cfromString$1);
+  H.T$$fMonoidText = H.t(()=>({$p1Monoid:H.T$$fSemigroupText,mempty:H.B$LynRtBase$$cmempty$1,mappend:H.B$LynRtBase$$cmappend$1,mconcat:H.B$LynRtBase$$cmconcat$1}));
+  H.T$$fOrdText = H.t(()=>({$p1Ord:H.T$$fEqText,compare:H.B$LynRtBase$$ccompare$1,$3c_:H.B$LynRtBase$$c$3c_$6,$3c_$3d_:H.B$LynRtBase$$c$3c_$3d_$6,$3e_:H.B$LynRtBase$$c$3e_$6,$3e_$3d_:H.B$LynRtBase$$c$3e_$3d_$6,max:H.B$LynRtBase$$cmax,min:H.B$LynRtBase$$cmin}));
+  H.T$$fSemigroupText = H.t(()=>({$3c_$3e_:H.B$LynRtBase$$c$3c_$3e_$1,sconcat:H.B$LynRtBase$$csconcat$1,stimes:H.B$LynRtBase$$cstimes$1}));
+  H.T$$fShowText = H.t(()=>({showsPrec:H.B$LynRtBase$$cshowsPrec$6,show:H.B$LynRtBase$$cshow$9,showList:H.B$LynRtBase$$cshowList$6}));
+  H.T$LynRtText$$d$7e_ = H.t(()=>({}));
+  H.T$LynRtText$$dIsString = H.t(()=>H.a1(H.B$$fIsStringList,H.T$LynRtText$$d$7e_));
+  H.T$all = (p$0,t$1)=>H.a(H.B$all,[H.B$$fFoldableList,p$0,H.t(()=>H.a1(H.J$unpackJ,t$1))]);
+  H.T$any = (p$0,t$1)=>H.a(H.B$any,[H.B$$fFoldableList,p$0,H.t(()=>H.a1(H.J$unpackJ,t$1))]);
+  H.T$append = H.t(()=>H.J$appendT);
+  H.T$break = (p$0,t$1)=>H.a1(H.T$two,H.t(()=>H.a2(H.B$break,p$0,H.t(()=>H.a1(H.J$unpackJ,t$1)))));
+  H.T$breakOn = (n$0,t$1)=>{const wild$2=H.e(H.a2(H.J$splitT,n$0,t$1));if(wild$2.t===0){return H.c(0,[t$1,H.t(()=>"")]);}const a$3=wild$2.a[0];const ds$4=wild$2.a[1];const wild$5=H.e(ds$4);if(wild$5.t===0){return H.c(0,[a$3,H.t(()=>"")]);}return H.c(0,[a$3,H.t(()=>H.a2(H.J$appendT,n$0,H.t(()=>H.a2(H.J$joinT,n$0,ds$4))))]);};
+  H.T$breakOnEnd = (n$0,t$1)=>{const wild$2=H.e(H.a1(H.B$reverse,H.t(()=>H.a2(H.J$splitT,n$0,t$1))));if(wild$2.t===0){return H.c(0,[H.t(()=>""),t$1]);}const a$3=wild$2.a[0];const ds$4=wild$2.a[1];const wild$5=H.e(ds$4);if(wild$5.t===0){return H.c(0,[H.t(()=>""),a$3]);}return H.c(0,[H.t(()=>H.a2(H.J$appendT,H.t(()=>H.a2(H.J$joinT,n$0,H.t(()=>H.a1(H.B$reverse,ds$4)))),n$0)),a$3]);};
+  H.T$center = (k$0,c$1,t$2)=>{const n$3=H.t(()=>H.a1(H.J$lengthT,t$2));const d$4=H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,k$0,n$3));const r$5=H.t(()=>H.a2(H.e(H.B$$fIntegralInt).div,d$4,2));if(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,n$3,k$0))){return t$2;}return H.a2(H.J$appendT,H.t(()=>H.a2(H.T$replicateC,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,d$4,r$5)),c$1)),H.t(()=>H.a2(H.J$appendT,t$2,H.t(()=>H.a2(H.T$replicateC,r$5,c$1)))));};
+  H.T$chunksOf = (k$0,t$1)=>{if(H.e(H.a2(H.e(H.B$$fOrdInt).$3c_$3d_,k$0,0))){return H.n(0);}const eta$2=H.t(()=>H.a1(H.J$unpackJ,t$1));const go$3=(s$4)=>{if(H.e(H.a1(H.e(H.B$$fFoldableList).null,s$4))){return H.n(0);}const ds$5=H.t(()=>H.a2(H.B$splitAt,k$0,s$4));return H.c(1,[H.t(()=>H.a1(H.J$packJ,H.t(()=>(()=>{const wild$6=H.e(ds$5);const a$7=wild$6.a[0];return a$7;})()))),H.t(()=>H.a1(go$3,H.t(()=>(()=>{const wild$9=H.e(ds$5);const r$11=wild$9.a[1];return r$11;})())))]);};return H.a1(go$3,eta$2);};
+  H.T$compareLength = (t$0,n$1)=>H.a2(H.e(H.B$$fOrdInt).compare,H.t(()=>H.a1(H.J$lengthT,t$0)),n$1);
+  H.T$concat = H.t(()=>H.J$concatT);
+  H.T$concatMap = (f$0,t$1)=>H.a1(H.J$concatT,H.t(()=>H.a2(H.B$map,f$0,H.t(()=>H.a1(H.J$unpackJ,t$1)))));
+  H.T$cons = (c$0,t$1)=>H.a2(H.J$appendT,H.t(()=>H.a1(H.J$packJ,H.c(1,[c$0,H.n(0)]))),t$1);
+  H.T$count = (n$0,t$1)=>H.a2(H.e(H.B$$fNumInt).$2d_,H.t(()=>H.a1(H.e(H.B$$fFoldableList).length,H.t(()=>H.a2(H.J$splitT,n$0,t$1)))),1);
+  H.T$decimal = (dIntegral$0)=>{const dNum$1=H.t(()=>H.e(H.e(dIntegral$0).$p1Integral).$p1Real);return (t$2)=>{const wild$3=H.e(H.a2(H.B$span,H.B$isDigit,H.t(()=>H.a1(H.J$unpackJ,t$2))));const ds$4=wild$3.a[0];const ds$5=wild$3.a[1];const wild$6=H.e(ds$4);if(wild$6.t===0){return H.c(0,[H.s("input does not start with a digit")]);}return H.c(1,[H.c(0,[H.t(()=>H.a1(H.e(dNum$1).fromInteger,H.t(()=>H.a(H.e(H.B$$fFoldableList).foldl$q,[(n$7,c$8)=>H.a2(H.e(H.B$$fNumInteger).$2b_,H.t(()=>H.a2(H.e(H.B$$fNumInteger).$2a_,n$7,10)),H.t(()=>H.a1(H.e(H.B$$fIntegralInt).toInteger,H.t(()=>H.a1(H.B$digitToInt,c$8))))),0,ds$4])))),H.t(()=>H.a1(H.J$packJ,ds$5))])]);};};
+  H.T$double = (t$0)=>{const int$3=H.t(()=>H.a2(H.e(H.B$$fFoldableList).foldl$q,(n$1,c$2)=>H.a2(H.e(H.B$$fNumInteger).$2b_,H.t(()=>H.a2(H.e(H.B$$fNumInteger).$2a_,n$1,10)),H.t(()=>H.a1(H.e(H.B$$fIntegralInt).toInteger,H.t(()=>H.a1(H.B$digitToInt,c$2))))),0));const number$74=(dIsString$4,dFractional$5)=>{const dFractional$6=H.t(()=>H.a1(H.B$$fFractionalRatio,H.B$$fIntegralInteger));const dNum$7=H.t(()=>H.a1(H.B$$fNumRatio,H.B$$fIntegralInteger));return (s$8)=>{const wild$9=H.e(H.a2(H.B$span,H.B$isDigit,s$8));const ds$10=wild$9.a[0];const ds$11=wild$9.a[1];const wild$12=H.e(ds$10);if(wild$12.t===0){return H.c(0,[H.a1(dIsString$4,H.s("input does not start with a digit"))]);}const ds$27=H.t(()=>(()=>{const fail$14=(ds$13)=>H.c(0,[H.n(0),ds$11]);const wild$15=H.e(ds$11);if(wild$15.t===1){const ds$16=wild$15.a[0];const q$17=wild$15.a[1];const wild$18=H.e(ds$16);const ds$19=wild$18;const ds$20=H.e(ds$19);if(ds$20===46){const wild$21=H.e(H.a2(H.B$span,H.B$isDigit,q$17));const d$22=wild$21.a[0];const z$23=wild$21.a[1];const wild$24=H.e(d$22);if(wild$24.t===1){return H.c(0,[wild$24,z$23]);}return H.a1(fail$14,H.n(0));}return H.a1(fail$14,H.n(0));}return H.a1(fail$14,H.n(0));})());const b$31=H.t(()=>(()=>{const wild$28=H.e(ds$27);const b$29=wild$28.a[0];return b$29;})());const r1$35=H.t(()=>(()=>{const wild$32=H.e(ds$27);const r1$34=wild$32.a[1];return r1$34;})());const ds$67=H.t(()=>(()=>{const fail$37=(ds$36)=>H.c(0,[0,r1$35]);const wild$38=H.e(r1$35);if(wild$38.t===1){const x$39=wild$38.a[0];const q$40=wild$38.a[1];if(H.e(H.a2(H.B$$7c_$7c_,H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,x$39,101)),H.t(()=>H.a2(H.e(H.B$$fEqChar).$3d_$3d_,x$39,69))))){const fail$48=(ds$41)=>{const wild$42=H.e(H.a2(H.B$span,H.B$isDigit,q$40));const d$43=wild$42.a[0];const y$44=wild$42.a[1];const wild$45=H.e(d$43);if(wild$45.t===1){return H.c(0,[H.t(()=>H.a1(int$3,wild$45)),y$44]);}return H.c(0,[0,r1$35]);};const wild$49=H.e(q$40);if(wild$49.t===1){const ds$50=wild$49.a[0];const z$51=wild$49.a[1];const wild$52=H.e(ds$50);const ds$53=wild$52;const ds$54=H.e(ds$53);if(ds$54===43){const wild$55=H.e(H.a2(H.B$span,H.B$isDigit,z$51));const d$56=wild$55.a[0];const y$57=wild$55.a[1];const wild$58=H.e(d$56);if(wild$58.t===1){return H.c(0,[H.t(()=>H.a1(int$3,wild$58)),y$57]);}return H.a1(fail$48,H.n(0));}if(ds$54===45){const wild$61=H.e(H.a2(H.B$span,H.B$isDigit,z$51));const d$62=wild$61.a[0];const y$63=wild$61.a[1];const wild$64=H.e(d$62);if(wild$64.t===1){return H.c(0,[H.t(()=>H.a1(H.e(H.B$$fNumInteger).negate,H.t(()=>H.a1(int$3,wild$64)))),y$63]);}return H.a1(fail$48,H.n(0));}return H.a1(fail$48,H.n(0));}return H.a1(fail$48,H.n(0));}return H.a1(fail$37,H.n(0));}return H.a1(fail$37,H.n(0));})());return H.c(1,[H.c(0,[H.t(()=>H.a1(H.e(dFractional$5).fromRational,H.t(()=>H.a2(H.e(dNum$7).$2a_,H.t(()=>H.a1(H.e(H.B$$fRealInteger).toRational,H.t(()=>H.a1(int$3,H.t(()=>H.a2(H.B$$2b_$2b_,ds$10,b$31)))))),H.t(()=>H.a(H.B$$5e_$5e_,[dFractional$6,H.B$$fIntegralInteger,H.t(()=>H.a1(H.e(dNum$7).fromInteger,10)),H.t(()=>H.a2(H.e(H.B$$fNumInteger).$2d_,H.t(()=>(()=>{const wild$68=H.e(ds$67);const e$69=wild$68.a[0];return e$69;})()),H.t(()=>H.a1(H.e(H.B$$fIntegralInt).toInteger,H.t(()=>H.a1(H.e(H.B$$fFoldableList).length,b$31))))))])))))),H.t(()=>H.a1(H.J$packJ,H.t(()=>(()=>{const wild$71=H.e(ds$67);const r2$73=wild$71.a[1];return r2$73;})())))])]);};};const ds$75=H.t(()=>H.a1(H.J$unpackJ,t$0));const fail$77=(ds$76)=>H.a(number$74,[H.T$LynRtText$$dIsString,H.B$$fFractionalDouble,ds$75]);const wild$78=H.e(ds$75);if(wild$78.t===1){const ds$79=wild$78.a[0];const r$80=wild$78.a[1];const wild$81=H.e(ds$79);const ds$82=wild$81;const ds$83=H.e(ds$82);if(ds$83===43){return H.a(number$74,[H.T$LynRtText$$dIsString,H.B$$fFractionalDouble,r$80]);}if(ds$83===45){return H.a2(H.e(H.B$$fFunctorEither).fmap,(ds$84)=>{const wild$85=H.e(ds$84);const n$86=wild$85.a[0];const q$87=wild$85.a[1];return H.c(0,[H.t(()=>H.a1(H.e(H.B$$fNumDouble).negate,n$86)),q$87]);},H.t(()=>H.a(number$74,[H.T$LynRtText$$dIsString,H.B$$fFractionalDouble,r$80])));}return H.a1(fail$77,H.n(0));}return H.a1(fail$77,H.n(0));};
+  H.T$drop = (n$0)=>H.a1(H.T$via,H.t(()=>H.a1(H.B$drop,n$0)));
+  H.T$dropAround = (p$0)=>H.a1(H.T$via,H.t(()=>H.a2(H.B$$,H.B$reverse,H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$dropWhile,p$0)),H.t(()=>H.a2(H.B$$,H.B$reverse,H.t(()=>H.a1(H.B$dropWhile,p$0)))))))));
+  H.T$dropEnd = (n$0,t$1)=>H.a2(H.T$via,H.t(()=>H.a1(H.B$take,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,H.t(()=>H.a1(H.J$lengthT,t$1)),H.t(()=>H.a2(H.e(H.B$$fOrdInt).max,0,n$0)))))),t$1);
+  H.T$dropWhile = (p$0)=>H.a1(H.T$via,H.t(()=>H.a1(H.B$dropWhile,p$0)));
+  H.T$dropWhileEnd = (p$0)=>H.a1(H.T$via,H.t(()=>H.a2(H.B$$,H.B$reverse,H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$dropWhile,p$0)),H.B$reverse)))));
+  H.T$elem = (c$0,t$1)=>H.a(H.e(H.B$$fFoldableList).elem,[H.B$$fEqChar,c$0,H.t(()=>H.a1(H.J$unpackJ,t$1))]);
+  H.T$empty = H.t(()=>"");
+  H.T$filter = (p$0)=>H.a1(H.T$via,H.t(()=>H.a1(H.B$filter,p$0)));
+  H.T$find = (p$0,t$1)=>H.a(H.B$find,[H.B$$fFoldableList,p$0,H.t(()=>H.a1(H.J$unpackJ,t$1))]);
+  H.T$findIndex = (p$0,t$1)=>H.a2(H.B$findIndex,p$0,H.t(()=>H.a1(H.J$unpackJ,t$1)));
+  H.T$foldl = (f$0,z$1,t$2)=>H.a(H.e(H.B$$fFoldableList).foldl,[f$0,z$1,H.t(()=>H.a1(H.J$unpackJ,t$2))]);
+  H.T$foldl$q = (f$0,z$1,t$2)=>H.a(H.e(H.B$$fFoldableList).foldl$q,[f$0,z$1,H.t(()=>H.a1(H.J$unpackJ,t$2))]);
+  H.T$foldr = (f$0,z$1,t$2)=>H.a(H.e(H.B$$fFoldableList).foldr,[f$0,z$1,H.t(()=>H.a1(H.J$unpackJ,t$2))]);
+  H.T$group = (t$0)=>H.a2(H.B$map,H.J$packJ,H.t(()=>H.a2(H.B$group,H.B$$fEqChar,H.t(()=>H.a1(H.J$unpackJ,t$0)))));
+  H.T$head = (t$0)=>H.a2(H.B$head,null,H.t(()=>H.a1(H.J$unpackJ,t$0)));
+  H.T$index = (t$0,n$1)=>H.a(H.B$$21_$21_,[null,H.t(()=>H.a1(H.J$unpackJ,t$0)),n$1]);
+  H.T$init = H.t(()=>H.a1(H.T$via,H.t(()=>H.a1(H.B$init,null))));
+  H.T$inits = (t$0)=>H.a2(H.B$map,H.J$packJ,H.t(()=>H.a1(H.B$inits,H.t(()=>H.a1(H.J$unpackJ,t$0)))));
+  H.T$intercalate = H.t(()=>H.J$joinT);
+  H.T$intersperse = (c$0)=>H.a1(H.T$via,H.t(()=>H.a1(H.B$intersperse,c$0)));
+  H.T$isInfixOf = H.t(()=>H.J$hasT);
+  H.T$isPrefixOf = H.t(()=>H.J$startsT);
+  H.T$isSuffixOf = H.t(()=>H.J$endsT);
+  H.T$justifyLeft = (k$0,c$1,t$2)=>{const n$3=H.t(()=>H.a1(H.J$lengthT,t$2));if(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,n$3,k$0))){return t$2;}return H.a2(H.J$appendT,t$2,H.t(()=>H.a2(H.T$replicateC,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,k$0,n$3)),c$1)));};
+  H.T$justifyRight = (k$0,c$1,t$2)=>{const n$3=H.t(()=>H.a1(H.J$lengthT,t$2));if(H.e(H.a2(H.e(H.B$$fOrdInt).$3e_$3d_,n$3,k$0))){return t$2;}return H.a2(H.J$appendT,H.t(()=>H.a2(H.T$replicateC,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,k$0,n$3)),c$1)),t$2);};
+  H.T$last = (t$0)=>H.a2(H.B$last,null,H.t(()=>H.a1(H.J$unpackJ,t$0)));
+  H.T$length = H.t(()=>H.J$lengthT);
+  H.T$lines = (t$0)=>H.a2(H.B$map,H.J$packJ,H.t(()=>H.a1(H.B$lines,H.t(()=>H.a1(H.J$unpackJ,t$0)))));
+  H.T$map = (f$0)=>H.a1(H.T$via,H.t(()=>H.a1(H.B$map,f$0)));
+  H.T$maximum = (t$0)=>H.a2(H.e(H.B$$fFoldableList).maximum,H.B$$fOrdChar,H.t(()=>H.a1(H.J$unpackJ,t$0)));
+  H.T$minimum = (t$0)=>H.a2(H.e(H.B$$fFoldableList).minimum,H.B$$fOrdChar,H.t(()=>H.a1(H.J$unpackJ,t$0)));
+  H.T$null = (t$0)=>H.a2(H.J$sameText,t$0,H.t(()=>""));
+  H.T$pack = H.t(()=>H.J$packJ);
+  H.T$partition = (p$0,t$1)=>H.a1(H.T$two,H.t(()=>H.a2(H.B$partition,p$0,H.t(()=>H.a1(H.J$unpackJ,t$1)))));
+  H.T$replace = H.t(()=>H.J$replaceT);
+  H.T$replicate = (n$0,t$1)=>H.a1(H.J$concatT,H.t(()=>H.a2(H.B$replicate,n$0,t$1)));
+  H.T$replicateC = (n$0,c$1)=>H.a1(H.J$packJ,H.t(()=>H.a2(H.B$replicate,n$0,c$1)));
+  H.T$reverse = H.t(()=>H.a1(H.T$via,H.B$reverse));
+  H.T$show = (dShow$0,x$1)=>H.a1(H.J$packJ,H.t(()=>H.a1(H.e(dShow$0).show,x$1)));
+  H.T$signed = (dNum$0,f$1,t$2)=>{const fail$4=(ds$3)=>H.a1(f$1,t$2);const wild$5=H.e(H.a1(H.J$unpackJ,t$2));if(wild$5.t===1){const ds$6=wild$5.a[0];const r$7=wild$5.a[1];const wild$8=H.e(ds$6);const ds$9=wild$8;const ds$10=H.e(ds$9);if(ds$10===43){return H.a1(f$1,H.t(()=>H.a1(H.J$packJ,r$7)));}if(ds$10===45){return H.a2(H.e(H.B$$fFunctorEither).fmap,(ds$11)=>{const wild$12=H.e(ds$11);const n$13=wild$12.a[0];const q$14=wild$12.a[1];return H.c(0,[H.t(()=>H.a1(H.e(dNum$0).negate,n$13)),q$14]);},H.t(()=>H.a1(f$1,H.t(()=>H.a1(H.J$packJ,r$7)))));}return H.a1(fail$4,H.n(0));}return H.a1(fail$4,H.n(0));};
+  H.T$singleton = (c$0)=>H.a1(H.J$packJ,H.c(1,[c$0,H.n(0)]));
+  H.T$snoc = (t$0,c$1)=>H.a2(H.J$appendT,t$0,H.t(()=>H.a1(H.J$packJ,H.c(1,[c$1,H.n(0)]))));
+  H.T$span = (p$0,t$1)=>H.a1(H.T$two,H.t(()=>H.a2(H.B$span,p$0,H.t(()=>H.a1(H.J$unpackJ,t$1)))));
+  H.T$split = (p$0,t$1)=>{const eta$2=H.t(()=>H.a1(H.J$unpackJ,t$1));const go$3=(s$4)=>{const ds$5=H.t(()=>H.a2(H.B$break,p$0,s$4));return H.c(1,[H.t(()=>H.a1(H.J$packJ,H.t(()=>(()=>{const wild$6=H.e(ds$5);const a$7=wild$6.a[0];return a$7;})()))),H.t(()=>(()=>{const wild$12=H.e((()=>{const wild$9=H.e(ds$5);const r$11=wild$9.a[1];return r$11;})());if(wild$12.t===0){return H.n(0);}const q$14=wild$12.a[1];return H.a1(go$3,q$14);})())]);};return H.a1(go$3,eta$2);};
+  H.T$splitAt = (n$0,t$1)=>H.a1(H.T$two,H.t(()=>H.a2(H.B$splitAt,n$0,H.t(()=>H.a1(H.J$unpackJ,t$1)))));
+  H.T$splitOn = H.t(()=>H.J$splitT);
+  H.T$strip = H.t(()=>H.a1(H.T$dropAround,H.B$isSpace));
+  H.T$stripEnd = H.t(()=>H.a1(H.T$dropWhileEnd,H.B$isSpace));
+  H.T$stripPrefix = (a$0,t$1)=>{if(H.e(H.a2(H.J$startsT,a$0,t$1))){return H.c(1,[H.t(()=>H.a2(H.T$drop,H.t(()=>H.a1(H.J$lengthT,a$0)),t$1))]);}return H.n(0);};
+  H.T$stripStart = H.t(()=>H.a1(H.T$dropWhile,H.B$isSpace));
+  H.T$stripSuffix = (a$0,t$1)=>{if(H.e(H.a2(H.J$endsT,a$0,t$1))){return H.c(1,[H.t(()=>H.a2(H.T$dropEnd,H.t(()=>H.a1(H.J$lengthT,a$0)),t$1))]);}return H.n(0);};
+  H.T$tail = H.t(()=>H.a1(H.T$via,H.t(()=>H.a1(H.B$tail,null))));
+  H.T$tails = (t$0)=>H.a2(H.B$map,H.J$packJ,H.t(()=>H.a1(H.B$tails,H.t(()=>H.a1(H.J$unpackJ,t$0)))));
+  H.T$take = (n$0)=>H.a1(H.T$via,H.t(()=>H.a1(H.B$take,n$0)));
+  H.T$takeEnd = (n$0,t$1)=>H.a2(H.T$via,H.t(()=>H.a1(H.B$drop,H.t(()=>H.a2(H.e(H.B$$fOrdInt).max,0,H.t(()=>H.a2(H.e(H.B$$fNumInt).$2d_,H.t(()=>H.a1(H.J$lengthT,t$1)),H.t(()=>H.a2(H.e(H.B$$fOrdInt).max,0,n$0)))))))),t$1);
+  H.T$takeWhile = (p$0)=>H.a1(H.T$via,H.t(()=>H.a1(H.B$takeWhile,p$0)));
+  H.T$takeWhileEnd = (p$0)=>H.a1(H.T$via,H.t(()=>H.a2(H.B$$,H.B$reverse,H.t(()=>H.a2(H.B$$,H.t(()=>H.a1(H.B$takeWhile,p$0)),H.B$reverse)))));
+  H.T$toCaseFold = H.t(()=>H.J$lowerT);
+  H.T$toLower = H.t(()=>H.J$lowerT);
+  H.T$toTitle = H.t(()=>H.a1(H.T$via,H.t(()=>(()=>{const go$0=(start$1,ds$2)=>{const wild$3=H.e(ds$2);if(wild$3.t===0){return H.n(0);}const c$4=wild$3.a[0];const r$5=wild$3.a[1];if(H.e(H.a1(H.B$isAlpha,c$4))){return H.c(1,[H.t(()=>(H.e(start$1)?H.a1(H.B$toUpper,c$4):H.a1(H.B$toLower,c$4))),H.t(()=>H.a2(go$0,false,r$5))]);}return H.c(1,[c$4,H.t(()=>H.a2(go$0,H.t(()=>H.a2(H.e(H.B$$fEqChar).$2f_$3d_,c$4,39)),r$5))]);};return H.a1(go$0,true);})())));
+  H.T$toUpper = H.t(()=>H.J$upperT);
+  H.T$transpose = (l$0)=>H.a2(H.B$map,H.J$packJ,H.t(()=>H.a1(H.B$transpose,H.t(()=>H.a2(H.B$map,H.J$unpackJ,l$0)))));
+  H.T$two = (ds$0)=>{const wild$1=H.e(ds$0);const a$2=wild$1.a[0];const b$3=wild$1.a[1];return H.c(0,[H.t(()=>H.a1(H.J$packJ,a$2)),H.t(()=>H.a1(H.J$packJ,b$3))]);};
+  H.T$uncons = (t$0)=>{const wild$1=H.e(H.a1(H.J$unpackJ,t$0));if(wild$1.t===0){return H.n(0);}const c$2=wild$1.a[0];const r$3=wild$1.a[1];return H.c(1,[H.c(0,[c$2,H.t(()=>H.a1(H.J$packJ,r$3))])]);};
+  H.T$unlines = (l$0)=>{return H.a1(H.J$concatT,H.t(()=>H.a2(H.B$map,H.t(()=>(()=>{const v$1=10;return (v$2)=>H.a2(H.T$snoc,v$2,v$1);})()),l$0)));};
+  H.T$unpack = H.t(()=>H.J$unpackJ);
+  H.T$unsnoc = (t$0)=>{const ds$1=H.t(()=>H.a1(H.J$unpackJ,t$0));const wild$2=H.e(ds$1);if(wild$2.t===0){return H.n(0);}return H.c(1,[H.c(0,[H.t(()=>H.a1(H.J$packJ,H.t(()=>H.a2(H.B$init,null,ds$1)))),H.t(()=>H.a2(H.B$last,null,ds$1))])]);};
+  H.T$unwords = H.t(()=>H.a1(H.J$joinT," "));
+  H.T$via = (f$0,t$1)=>H.a1(H.J$packJ,H.t(()=>H.a1(f$0,H.t(()=>H.a1(H.J$unpackJ,t$1)))));
+  H.T$words = (t$0)=>H.a2(H.B$map,H.J$packJ,H.t(()=>H.a1(H.B$words,H.t(()=>H.a1(H.J$unpackJ,t$0)))));
+  H.T$zip = (a$0,b$1)=>H.a2(H.B$zip,H.t(()=>H.a1(H.J$unpackJ,a$0)),H.t(()=>H.a1(H.J$unpackJ,b$1)));
+  H.B$$fNumInt64 = H.t(()=>H.B$$fNumInt);
+  H.B$$fIntegralInt64 = H.t(()=>H.B$$fIntegralInt);
+  H.B$$fShowInt64 = H.t(()=>H.B$$fShowInt);
+  H.B$$fRealInt64 = H.t(()=>H.B$$fRealInt);
+  H.B$$fEnumInt64 = H.t(()=>H.B$$fEnumInt);
+  H.B$$fBoundedInt64 = H.t(()=>H.B$$fBoundedInt);
+  g.__lynh = H;
 })(typeof window !== "undefined" ? window : globalThis);
